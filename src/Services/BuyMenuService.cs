@@ -266,7 +266,7 @@ public sealed class BuyMenuService : IBuyMenuService
     "negev", "m249"
   };
 
-  private static HashSet<string> BuildAllowedSet(List<string> pistols, RoundWeaponsConfig round)
+  private static HashSet<string> BuildAllowedSet(IReadOnlyList<string> pistols, RoundWeaponsConfig round)
   {
     var set = new HashSet<string>(pistols, StringComparer.OrdinalIgnoreCase);
     foreach (var w in round.All) set.Add(w);

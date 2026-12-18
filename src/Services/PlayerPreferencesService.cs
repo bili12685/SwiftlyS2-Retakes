@@ -236,8 +236,7 @@ public sealed class PlayerPreferencesService : IPlayerPreferencesService
     if (_cookies is null) return null;
     try
     {
-      if (!_cookies.Has((long)steamId, key)) return null;
-      return _cookies.Get<int?>((long)steamId, key);
+      return _cookies.GetOrDefault<int?>((long)steamId, key, null);
     }
     catch (Exception ex) { _logger.LogError(ex, "Retakes: cookie read failed key={Key}", key); return null; }
   }
@@ -258,8 +257,7 @@ public sealed class PlayerPreferencesService : IPlayerPreferencesService
     if (_cookies is null) return null;
     try
     {
-      if (!_cookies.Has((long)steamId, key)) return null;
-      return _cookies.Get<string>((long)steamId, key);
+      return _cookies.GetOrDefault<string?>((long)steamId, key, null);
     }
     catch (Exception ex) { _logger.LogError(ex, "Retakes: cookie read failed key={Key}", key); return null; }
   }

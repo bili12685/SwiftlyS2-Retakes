@@ -31,23 +31,23 @@ public sealed class WeaponsConfig
   /// shared <c>All</c> list, otherwise the built-in defaults (so emptying every bucket
   /// falls back to something usable rather than leaving players with no sidearm).
   /// </summary>
-  public List<string> GetPistols(bool isCt)
+  public IReadOnlyList<string> GetPistols(bool isCt)
   {
     var combined = Pistols.ForTeam(isCt);
-    return combined.Count > 0 ? combined : DefaultPistols();
+    return combined.Count > 0 ? combined : DefaultPistols;
   }
 
   /// <summary>
   /// Every pistol configured for either team, for callers that have no team context
   /// (e.g. the buy menu's global allowed-weapons set).
   /// </summary>
-  public List<string> GetAllPistols()
+  public IReadOnlyList<string> GetAllPistols()
   {
     var combined = Pistols.ForAllTeams();
-    return combined.Count > 0 ? combined : DefaultPistols();
+    return combined.Count > 0 ? combined : DefaultPistols;
   }
 
-  private static List<string> DefaultPistols() => new()
+  private static readonly string[] DefaultPistols =
   {
     "weapon_glock",
     "weapon_usp_silencer",
@@ -127,13 +127,21 @@ public sealed class RoundWeaponsConfig
   /// both buckets would otherwise appear twice in the menu and, worse, carry double weight
   /// whenever something is picked at random from the list.
   /// </remarks>
-  public List<string> ForTeam(bool isCt) => Merge(All, isCt ? Ct : T);
+  public IReadOnlyList<string> ForTeam(bool isCt) => Merge(All, isCt ? Ct : T);
 
   /// <summary>
   /// Effective list covering both teams, for callers that have no team context (the buy
   /// menu's server-wide allowed set).
   /// </summary>
-  public List<string> ForAllTeams() => Merge(Merge(All, T), Ct);
+  public IReadOnlyList<string> ForAllTeams()
+  {
+    if (All.Count == 0 && T.Count == 0 && Ct.Count == 0)
+    {
+      return Array.Empty<string>();
+    }
+
+    return Merge(Merge(All, T), Ct);
+  }
 
   /// <summary>
   /// Entries in a team list that also appear in <see cref="All"/>. These are exactly what
@@ -154,18 +162,25 @@ public sealed class RoundWeaponsConfig
     return duplicates;
   }
 
-  private static List<string> Merge(List<string> first, List<string> second)
+  private static IReadOnlyList<string> Merge(IReadOnlyList<string> first, IReadOnlyList<string> second)
   {
+    if (first.Count == 0 && second.Count == 0)
+    {
+      return Array.Empty<string>();
+    }
+
     var merged = new List<string>(first.Count + second.Count);
     var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-    foreach (var weapon in first)
+    for (var i = 0; i < first.Count; i++)
     {
+      var weapon = first[i];
       if (seen.Add(weapon)) merged.Add(weapon);
     }
 
-    foreach (var weapon in second)
+    for (var i = 0; i < second.Count; i++)
     {
+      var weapon = second[i];
       if (seen.Add(weapon)) merged.Add(weapon);
     }
 

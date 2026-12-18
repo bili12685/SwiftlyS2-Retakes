@@ -166,45 +166,76 @@ public sealed class AllocationService : IAllocationService
 
     if (!_enabled.Value) return;
 
-    var players = _core.PlayerManager.GetAllPlayers()
-      .Where(p => p.IsValid && ((Team)p.Controller.TeamNum == Team.T || (Team)p.Controller.TeamNum == Team.CT))
-      .ToList();
+    var players = new List<IPlayer>();
+    var ct = new List<IPlayer>();
+    var t = new List<IPlayer>();
+    var humanCt = new List<IPlayer>();
+    var humanT = new List<IPlayer>();
 
-    var ct = players.Where(p => (Team)p.Controller.TeamNum == Team.CT).ToList();
-    var t = players.Where(p => (Team)p.Controller.TeamNum == Team.T).ToList();
+    foreach (var p in _core.PlayerManager.GetAllPlayers())
+    {
+      if (p is null || !p.IsValid) continue;
+      var team = (Team)p.Controller.TeamNum;
+      if (team == Team.CT)
+      {
+        players.Add(p);
+        ct.Add(p);
+        if (PlayerUtil.IsHuman(p)) humanCt.Add(p);
+      }
+      else if (team == Team.T)
+      {
+        players.Add(p);
+        t.Add(p);
+        if (PlayerUtil.IsHuman(p)) humanT.Add(p);
+      }
+    }
 
     var awpReceivers = new HashSet<ulong>();
     var ssg08Receivers = new HashSet<ulong>();
     if (roundType == RoundType.FullBuy && _awpEnabled.Value)
     {
-      foreach (var steamId in PickAwpReceivers(ct.Where(PlayerUtil.IsHuman).ToList())) awpReceivers.Add(steamId);
-      foreach (var steamId in PickAwpReceivers(t.Where(PlayerUtil.IsHuman).ToList())) awpReceivers.Add(steamId);
+      foreach (var steamId in PickAwpReceivers(humanCt)) awpReceivers.Add(steamId);
+      foreach (var steamId in PickAwpReceivers(humanT)) awpReceivers.Add(steamId);
     }
 
     if (roundType == RoundType.FullBuy && _ssg08Enabled.Value)
     {
-      foreach (var steamId in PickSsg08Receivers(ct.Where(PlayerUtil.IsHuman).ToList(), awpReceivers)) ssg08Receivers.Add(steamId);
-      foreach (var steamId in PickSsg08Receivers(t.Where(PlayerUtil.IsHuman).ToList(), awpReceivers)) ssg08Receivers.Add(steamId);
+      foreach (var steamId in PickSsg08Receivers(humanCt, awpReceivers)) ssg08Receivers.Add(steamId);
+      foreach (var steamId in PickSsg08Receivers(humanT, awpReceivers)) ssg08Receivers.Add(steamId);
     }
 
     if (roundType == RoundType.HalfBuy && _ssg08HalfEnabled.Value)
     {
-      foreach (var steamId in PickSsg08HalfBuyReceivers(ct.Where(PlayerUtil.IsHuman).ToList())) ssg08Receivers.Add(steamId);
-      foreach (var steamId in PickSsg08HalfBuyReceivers(t.Where(PlayerUtil.IsHuman).ToList())) ssg08Receivers.Add(steamId);
+      foreach (var steamId in PickSsg08HalfBuyReceivers(humanCt)) ssg08Receivers.Add(steamId);
+      foreach (var steamId in PickSsg08HalfBuyReceivers(humanT)) ssg08Receivers.Add(steamId);
     }
 
     var pistolDefuserSlot = -1;
-    if (roundType == RoundType.Pistol)
+    if (roundType == RoundType.Pistol && humanCt.Count > 0)
     {
-      var humanCt = ct.Where(PlayerUtil.IsHuman).ToList();
-      if (humanCt.Count > 0)
-      {
-        pistolDefuserSlot = humanCt[_random.Next(humanCt.Count)].Slot;
-      }
+      pistolDefuserSlot = humanCt[_random.Next(humanCt.Count)].Slot;
     }
 
-    // Pre-compute dynamic grenade assignments (requires full team lists, so done here).
-    var grenadeAssignments = ComputeDynamicGrenadeAssignments(ct, t, roundType);
+    // Pre-resolve team weapon pools once for this round instead of merging per player.
+    var ctPistols = _config.Config.Weapons.GetPistols(isCt: true);
+    var tPistols = _config.Config.Weapons.GetPistols(isCt: false);
+    var ctPrimary = roundType == RoundType.Pistol ? ctPistols : GetAllowedPrimaryWeapons(roundType, Team.CT, ctPistols);
+    var tPrimary = roundType == RoundType.Pistol ? tPistols : GetAllowedPrimaryWeapons(roundType, Team.T, tPistols);
+
+    // Pre-compute dynamic grenade assignments (requires full team lists, so done here)
+    // and fixed-mode capped grenade lists once per round.
+    var grenadeCfg = _config.Config.Grenades;
+    var grenadeAllocType = (grenadeCfg.AllocationType ?? "random").Trim();
+    var grenadeAssignments = ComputeDynamicGrenadeAssignments(ct, t, roundType, grenadeAllocType);
+
+    IReadOnlyList<string>? ctFixedGrenades = null;
+    IReadOnlyList<string>? tFixedGrenades = null;
+    if (grenadeAllocType.Equals("fixed", StringComparison.OrdinalIgnoreCase))
+    {
+      var roundGrenadeCfg = GetRoundGrenadeConfig(roundType, grenadeCfg);
+      ctFixedGrenades = ApplyMaxPerGrenade(roundGrenadeCfg.Ct.Fixed, grenadeCfg.MaxPerGrenade);
+      tFixedGrenades = ApplyMaxPerGrenade(roundGrenadeCfg.T.Fixed, grenadeCfg.MaxPerGrenade);
+    }
 
     foreach (var p in players)
     {
@@ -220,7 +251,7 @@ public sealed class AllocationService : IAllocationService
           if (p is null || !p.IsValid) return;
           try
           {
-            GiveLoadout(p, roundType, pistolDefuserSlot, awpReceivers, ssg08Receivers, grenadeAssignments);
+            GiveLoadout(p, roundType, pistolDefuserSlot, awpReceivers, ssg08Receivers, grenadeAllocType, grenadeAssignments, ctFixedGrenades, tFixedGrenades, ctPrimary, tPrimary, ctPistols, tPistols);
 
             // After loadout is given, schedule a delayed helmet strip for pistol rounds.
             // The engine may re-apply helmet after our GiveItem calls, so we need to
@@ -249,7 +280,20 @@ public sealed class AllocationService : IAllocationService
     }
   }
 
-  private void GiveLoadout(IPlayer player, RoundType roundType, int pistolDefuserSlot, HashSet<ulong> awpReceivers, HashSet<ulong> ssg08Receivers, IReadOnlyDictionary<ulong, List<string>> grenadeAssignments)
+  private void GiveLoadout(
+    IPlayer player,
+    RoundType roundType,
+    int pistolDefuserSlot,
+    HashSet<ulong> awpReceivers,
+    HashSet<ulong> ssg08Receivers,
+    string grenadeAllocType,
+    IReadOnlyDictionary<ulong, List<string>> grenadeAssignments,
+    IReadOnlyList<string>? ctFixedGrenades,
+    IReadOnlyList<string>? tFixedGrenades,
+    IReadOnlyList<string> ctPrimary,
+    IReadOnlyList<string> tPrimary,
+    IReadOnlyList<string> ctPistols,
+    IReadOnlyList<string> tPistols)
   {
     var pawn = player.Pawn;
     if (pawn is null || !pawn.IsValid) return;
@@ -258,6 +302,10 @@ public sealed class AllocationService : IAllocationService
     if (itemServices is null) return;
 
     var team = (Team)player.Controller.TeamNum;
+    var isCt = team == Team.CT;
+    var allowedPrimary = isCt ? ctPrimary : tPrimary;
+    var allowedPistols = isCt ? ctPistols : tPistols;
+    var isHuman = PlayerUtil.IsHuman(player);
 
     if (_stripWeapons.Value && !_stripWeaponsDisabled)
     {
@@ -278,7 +326,7 @@ public sealed class AllocationService : IAllocationService
       itemServices.GiveItem("item_assaultsuit");
     }
 
-    if (team == Team.CT)
+    if (isCt)
     {
       if (roundType != RoundType.Pistol || player.Slot == pistolDefuserSlot)
       {
@@ -287,6 +335,15 @@ public sealed class AllocationService : IAllocationService
           itemServices.GiveItem("item_defuser");
         }
       }
+    }
+
+    // Read HalfBuy/FullBuy weapon pack once per human player instead of once for primary and again for secondary.
+    (string? Primary, string? Secondary)? buyPack = null;
+    if (isHuman && (roundType == RoundType.HalfBuy || roundType == RoundType.FullBuy))
+    {
+      buyPack = roundType == RoundType.FullBuy
+        ? _prefs.GetFullBuyPack(player.SteamID, isCt)
+        : _prefs.GetHalfBuyPack(player.SteamID, isCt);
     }
 
     string? primary;
@@ -302,14 +359,13 @@ public sealed class AllocationService : IAllocationService
     {
       primary = "weapon_ssg08";
     }
-    else if (PlayerUtil.IsHuman(player))
+    else if (isHuman)
     {
-      primary = SelectPrimary(team, roundType, player.SteamID);
+      primary = SelectPrimary(team, roundType, player.SteamID, allowedPrimary, buyPack);
     }
     else
     {
-      var allowed = GetAllowedPrimaryWeapons(roundType, team);
-      primary = allowed.Count == 0 ? null : allowed[_random.Next(allowed.Count)];
+      primary = allowedPrimary.Count == 0 ? null : allowedPrimary[_random.Next(allowedPrimary.Count)];
     }
     if (primary is not null)
     {
@@ -319,14 +375,13 @@ public sealed class AllocationService : IAllocationService
     if (roundType != RoundType.Pistol && _givePistolOnRifleRounds.Value)
     {
       string? secondary;
-      if (PlayerUtil.IsHuman(player))
+      if (isHuman)
       {
-        secondary = SelectSecondary(team, roundType, player.SteamID);
+        secondary = SelectSecondary(team, roundType, allowedPistols, buyPack);
       }
       else
       {
-        var allowed = _config.Config.Weapons.GetPistols(team == Team.CT);
-        secondary = allowed.Count == 0 ? null : allowed[_random.Next(allowed.Count)];
+        secondary = allowedPistols.Count == 0 ? null : allowedPistols[_random.Next(allowedPistols.Count)];
       }
 
       if (secondary is not null)
@@ -335,7 +390,7 @@ public sealed class AllocationService : IAllocationService
       }
     }
 
-    foreach (var nade in SelectGrenades(team, roundType, player.SteamID, grenadeAssignments))
+    foreach (var nade in SelectGrenades(team, roundType, player.SteamID, grenadeAllocType, grenadeAssignments, ctFixedGrenades, tFixedGrenades))
     {
       itemServices.GiveItem(nade);
     }
@@ -378,48 +433,25 @@ public sealed class AllocationService : IAllocationService
     return false;
   }
 
-  private string? SelectPrimary(Team team, RoundType roundType, ulong steamId)
+  private string? SelectPrimary(Team team, RoundType roundType, ulong steamId, IReadOnlyList<string> allowed, (string? Primary, string? Secondary)? buyPack)
   {
     if (roundType == RoundType.Pistol)
     {
-      var allowed = _config.Config.Weapons.GetPistols(team == Team.CT);
       var preferred = _prefs.GetPistolPrimary(steamId, team == Team.CT);
       var configuredDefault = GetConfiguredDefaultPrimary(team, roundType);
       return PreferOrDefaultOrRandom(preferred, configuredDefault, allowed);
     }
 
-    if (roundType == RoundType.HalfBuy)
-    {
-      var allowed = GetAllowedPrimaryWeapons(roundType, team);
-      var pack = _prefs.GetHalfBuyPack(steamId, team == Team.CT);
-      var configuredDefault = GetConfiguredDefaultPrimary(team, roundType);
-      return PreferOrDefaultOrRandom(pack.Primary, configuredDefault, allowed);
-    }
-
-    // FullBuy
-    var fullAllowed = GetAllowedPrimaryWeapons(roundType, team);
-    var fullPack = _prefs.GetFullBuyPack(steamId, team == Team.CT);
-    var fullConfiguredDefault = GetConfiguredDefaultPrimary(team, roundType);
-    return PreferOrDefaultOrRandom(fullPack.Primary, fullConfiguredDefault, fullAllowed);
+    var configuredBuyDefault = GetConfiguredDefaultPrimary(team, roundType);
+    return PreferOrDefaultOrRandom(buyPack?.Primary, configuredBuyDefault, allowed);
   }
 
-  private string? SelectSecondary(Team team, RoundType roundType, ulong steamId)
+  private string? SelectSecondary(Team team, RoundType roundType, IReadOnlyList<string> allowed, (string? Primary, string? Secondary)? buyPack)
   {
-    // All round types use the pistol list for secondary
-    var allowed = _config.Config.Weapons.GetPistols(team == Team.CT);
-
-    if (roundType == RoundType.HalfBuy)
+    if (roundType == RoundType.HalfBuy || roundType == RoundType.FullBuy)
     {
-      var pack = _prefs.GetHalfBuyPack(steamId, team == Team.CT);
       var configuredDefault = GetConfiguredDefaultSecondary(team, roundType);
-      return PreferOrDefaultOrRandom(pack.Secondary, configuredDefault, allowed);
-    }
-
-    if (roundType == RoundType.FullBuy)
-    {
-      var pack = _prefs.GetFullBuyPack(steamId, team == Team.CT);
-      var configuredDefault = GetConfiguredDefaultSecondary(team, roundType);
-      return PreferOrDefaultOrRandom(pack.Secondary, configuredDefault, allowed);
+      return PreferOrDefaultOrRandom(buyPack?.Secondary, configuredDefault, allowed);
     }
 
     return null;
@@ -461,7 +493,7 @@ public sealed class AllocationService : IAllocationService
     return null;
   }
 
-  private List<string> GetAllowedPrimaryWeapons(RoundType roundType, Team team)
+  private IReadOnlyList<string> GetAllowedPrimaryWeapons(RoundType roundType, Team team, IReadOnlyList<string> fallbackPistols)
   {
     RoundWeaponsConfig? roundCfg = roundType switch
     {
@@ -470,14 +502,19 @@ public sealed class AllocationService : IAllocationService
       _ => null,
     };
 
-    if (roundCfg is null) return _config.Config.Weapons.GetPistols(team == Team.CT);
+    if (roundCfg is null) return fallbackPistols;
 
     // All is added to the team's own list rather than only standing in for it, matching
     // how pistols resolve. An empty result falls back to the pistol list, which is what
     // GetPistols already does when every bucket is empty.
     var combined = roundCfg.ForTeam(team == Team.CT);
-    return combined.Count > 0 ? combined : _config.Config.Weapons.GetPistols(team == Team.CT);
+    return combined.Count > 0 ? combined : fallbackPistols;
   }
+
+  private string? _cachedAwpFlagRaw;
+  private string? _cachedQueueFlagRaw;
+  private string[] _cachedAwpAccessFlags = Array.Empty<string>();
+  private bool _awpAccessFlagsCached;
 
   public bool IsAuthorisedForAwp(ulong steamId)
   {
@@ -510,38 +547,54 @@ public sealed class AllocationService : IAllocationService
   /// </summary>
   private string[] ResolveAwpAccessFlags()
   {
-    var configured = (_awpAccessFlag.Value ?? string.Empty).Trim();
-    if (configured.Length == 0)
+    var awpRaw = _awpAccessFlag.Value;
+    var queueRaw = _config.Config.Queue.QueuePriorityFlags;
+
+    if (_awpAccessFlagsCached &&
+        string.Equals(awpRaw, _cachedAwpFlagRaw, StringComparison.Ordinal) &&
+        string.Equals(queueRaw, _cachedQueueFlagRaw, StringComparison.Ordinal))
     {
-      configured = (_config.Config.Queue.QueuePriorityFlags ?? string.Empty).Trim();
+      return _cachedAwpAccessFlags;
     }
 
-    if (configured.Length == 0) return Array.Empty<string>();
+    _cachedAwpFlagRaw = awpRaw;
+    _cachedQueueFlagRaw = queueRaw;
 
-    return configured.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    var configured = (awpRaw ?? string.Empty).Trim();
+    if (configured.Length == 0)
+    {
+      configured = (queueRaw ?? string.Empty).Trim();
+    }
+
+    _cachedAwpAccessFlags = configured.Length == 0
+      ? Array.Empty<string>()
+      : configured.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    _awpAccessFlagsCached = true;
+
+    return _cachedAwpAccessFlags;
   }
 
   private IEnumerable<ulong> PickAwpReceivers(List<IPlayer> players)
   {
     var perTeam = Math.Clamp(_awpPerTeam.Value, 0, 10);
-    if (perTeam <= 0) return Array.Empty<ulong>();
+    if (perTeam <= 0 || players.Count == 0) return Array.Empty<ulong>();
 
     var lowThreshold = Math.Clamp(_awpLowPlayersThreshold.Value, 0, 64);
     var lowChance = Math.Clamp(_awpLowPlayersChance.Value, 0, 100);
     var lowVipChance = Math.Clamp(_awpLowPlayersVipChance.Value, 0, 100);
+    var requiredFlag = (_awpPriorityFlag.Value ?? string.Empty).Trim();
 
     if (players.Count <= lowThreshold)
     {
-      var vipRequiredFlag = (_awpPriorityFlag.Value ?? string.Empty).Trim();
       var vipEligible = false;
-      if (!string.IsNullOrWhiteSpace(vipRequiredFlag))
+      if (!string.IsNullOrWhiteSpace(requiredFlag))
       {
         foreach (var p in players)
         {
           if (!_prefs.WantsAwpPriority(p.SteamID)) continue;
           try
           {
-            if (_core.Permission.PlayerHasPermission(p.SteamID, vipRequiredFlag))
+            if (_core.Permission.PlayerHasPermission(p.SteamID, requiredFlag))
             {
               vipEligible = true;
               break;
@@ -568,47 +621,62 @@ public sealed class AllocationService : IAllocationService
     // override what an individual player asked for. Previously it replaced the
     // preference filter outright, which made !awp impossible to turn off on any
     // server that had it enabled.
-    var candidates = players
-      .Where(p => _prefs.WantsAwp(p.SteamID))
-      .Where(p => IsAuthorisedForAwp(p.SteamID))
-      .ToList();
+    var pool = new List<IPlayer>(players.Count);
+    for (var i = 0; i < players.Count; i++)
+    {
+      var p = players[i];
+      if (_prefs.WantsAwp(p.SteamID) && IsAuthorisedForAwp(p.SteamID))
+      {
+        pool.Add(p);
+      }
+    }
 
-    if (candidates.Count == 0) return Array.Empty<ulong>();
+    if (pool.Count == 0) return Array.Empty<ulong>();
 
-    if (candidates.Count <= perTeam) return candidates.Select(p => p.SteamID).ToList();
+    if (pool.Count <= perTeam)
+    {
+      var allIds = new List<ulong>(pool.Count);
+      for (var i = 0; i < pool.Count; i++) allIds.Add(pool[i].SteamID);
+      return allIds;
+    }
 
     var selected = new List<ulong>(perTeam);
-    var pool = candidates.ToList();
-
-    var requiredFlag = (_awpPriorityFlag.Value ?? string.Empty).Trim();
     var pct = Math.Clamp(_awpPriorityPct.Value, 0, 100);
+
+    List<IPlayer>? priorityPool = null;
+    if (!string.IsNullOrWhiteSpace(requiredFlag) && pct > 0)
+    {
+      priorityPool = new List<IPlayer>(pool.Count);
+      for (var i = 0; i < pool.Count; i++)
+      {
+        var p = pool[i];
+        if (!_prefs.WantsAwpPriority(p.SteamID)) continue;
+        try
+        {
+          if (_core.Permission.PlayerHasPermission(p.SteamID, requiredFlag))
+          {
+            priorityPool.Add(p);
+          }
+        }
+        catch
+        {
+          // ignore
+        }
+      }
+    }
 
     for (var i = 0; i < perTeam && pool.Count > 0; i++)
     {
-      List<IPlayer>? priorityPool = null;
-      if (!string.IsNullOrWhiteSpace(requiredFlag) && pct > 0)
-      {
-        priorityPool = pool.Where(p =>
-        {
-          if (!_prefs.WantsAwpPriority(p.SteamID)) return false;
-          try
-          {
-            return _core.Permission.PlayerHasPermission(p.SteamID, requiredFlag);
-          }
-          catch
-          {
-            return false;
-          }
-        }).ToList();
-      }
-
       var usePriority = priorityPool is not null && priorityPool.Count > 0 && _random.Next(0, 100) < pct;
       var source = usePriority ? priorityPool! : pool;
 
       var idx = _random.Next(source.Count);
       var picked = source[idx];
-      selected.Add(picked.SteamID);
-      pool.RemoveAll(p => p.SteamID == picked.SteamID);
+      var pickedId = picked.SteamID;
+      selected.Add(pickedId);
+
+      pool.RemoveAll(p => p.SteamID == pickedId);
+      priorityPool?.RemoveAll(p => p.SteamID == pickedId);
     }
 
     return selected;
@@ -617,10 +685,7 @@ public sealed class AllocationService : IAllocationService
   private IEnumerable<ulong> PickSsg08Receivers(List<IPlayer> players, HashSet<ulong> excluded)
   {
     var perTeam = Math.Clamp(_ssg08PerTeam.Value, 0, 10);
-    if (perTeam <= 0) return Array.Empty<ulong>();
-
-    var basePool = players.Where(p => !excluded.Contains(p.SteamID)).ToList();
-    if (basePool.Count == 0) return Array.Empty<ulong>();
+    if (perTeam <= 0 || players.Count == 0) return Array.Empty<ulong>();
 
     // KNOWN ISSUE (deliberately left as-is for now): Ssg08AllowEveryone replaces
     // the preference filter instead of widening it, so setting it to 1 makes
@@ -628,15 +693,27 @@ public sealed class AllocationService : IAllocationService
     // AWP above. There is also no access-flag gate here. Fix both the same way as
     // AWP (preference always required + IsAuthorisedForSsg08) if this ever gets
     // enabled in practice; Ssg08PerTeam defaults to 0, which is why it is latent.
-    var candidates = _ssg08AllowEveryone.Value
-      ? basePool
-      : basePool.Where(p => _prefs.WantsSsg08(p.SteamID)).ToList();
+    var allowEveryone = _ssg08AllowEveryone.Value;
+    var pool = new List<IPlayer>(players.Count);
+    for (var i = 0; i < players.Count; i++)
+    {
+      var p = players[i];
+      if (excluded.Contains(p.SteamID)) continue;
+      if (allowEveryone || _prefs.WantsSsg08(p.SteamID))
+      {
+        pool.Add(p);
+      }
+    }
 
-    if (candidates.Count == 0) return Array.Empty<ulong>();
-    if (candidates.Count <= perTeam) return candidates.Select(p => p.SteamID).ToList();
+    if (pool.Count == 0) return Array.Empty<ulong>();
+    if (pool.Count <= perTeam)
+    {
+      var allIds = new List<ulong>(pool.Count);
+      for (var i = 0; i < pool.Count; i++) allIds.Add(pool[i].SteamID);
+      return allIds;
+    }
 
     var selected = new List<ulong>(perTeam);
-    var pool = candidates.ToList();
     for (var i = 0; i < perTeam && pool.Count > 0; i++)
     {
       var idx = _random.Next(pool.Count);
@@ -650,21 +727,30 @@ public sealed class AllocationService : IAllocationService
   private IEnumerable<ulong> PickSsg08HalfBuyReceivers(List<IPlayer> players)
   {
     var perTeam = Math.Clamp(_ssg08HalfPerTeam.Value, 0, 10);
-    if (perTeam <= 0) return Array.Empty<ulong>();
-
-    if (players.Count == 0) return Array.Empty<ulong>();
+    if (perTeam <= 0 || players.Count == 0) return Array.Empty<ulong>();
 
     // KNOWN ISSUE: see the note on PickSsg08Receivers above — same latent defect,
     // same reason for leaving it (Ssg08HalfPerTeam defaults to 0).
-    var candidates = _ssg08HalfAllowEveryone.Value
-      ? players
-      : players.Where(p => _prefs.WantsSsg08HalfBuy(p.SteamID)).ToList();
+    var allowEveryone = _ssg08HalfAllowEveryone.Value;
+    var pool = new List<IPlayer>(players.Count);
+    for (var i = 0; i < players.Count; i++)
+    {
+      var p = players[i];
+      if (allowEveryone || _prefs.WantsSsg08HalfBuy(p.SteamID))
+      {
+        pool.Add(p);
+      }
+    }
 
-    if (candidates.Count == 0) return Array.Empty<ulong>();
-    if (candidates.Count <= perTeam) return candidates.Select(p => p.SteamID).ToList();
+    if (pool.Count == 0) return Array.Empty<ulong>();
+    if (pool.Count <= perTeam)
+    {
+      var allIds = new List<ulong>(pool.Count);
+      for (var i = 0; i < pool.Count; i++) allIds.Add(pool[i].SteamID);
+      return allIds;
+    }
 
     var selected = new List<ulong>(perTeam);
-    var pool = candidates.ToList();
     for (var i = 0; i < perTeam && pool.Count > 0; i++)
     {
       var idx = _random.Next(pool.Count);
@@ -700,14 +786,16 @@ public sealed class AllocationService : IAllocationService
     return false;
   }
 
-  private IReadOnlyDictionary<ulong, List<string>> ComputeDynamicGrenadeAssignments(
-    List<IPlayer> ct, List<IPlayer> t, RoundType roundType)
-  {
-    var cfg = _config.Config.Grenades;
-    var allocType = (cfg.AllocationType ?? "random").Trim();
-    if (!allocType.Equals("dynamic", StringComparison.OrdinalIgnoreCase))
-      return new Dictionary<ulong, List<string>>();
+  private static readonly IReadOnlyDictionary<ulong, List<string>> EmptyGrenadeAssignments =
+    new Dictionary<ulong, List<string>>();
 
+  private IReadOnlyDictionary<ulong, List<string>> ComputeDynamicGrenadeAssignments(
+    List<IPlayer> ct, List<IPlayer> t, RoundType roundType, string allocType)
+  {
+    if (!allocType.Equals("dynamic", StringComparison.OrdinalIgnoreCase))
+      return EmptyGrenadeAssignments;
+
+    var cfg = _config.Config.Grenades;
     var assignments = new Dictionary<ulong, List<string>>();
     var roundCfg = GetRoundGrenadeConfig(roundType, cfg);
     var minDmg = Math.Max(0, cfg.DynamicMinDamage);
@@ -750,7 +838,7 @@ public sealed class AllocationService : IAllocationService
     {
       var cap = Math.Max(1, (int)Math.Ceiling(eligible.Count * topFraction));
       if (eligible.Count > cap)
-        eligible = eligible.Take(cap).ToList();
+        eligible.RemoveRange(cap, eligible.Count - cap);
     }
 
     if (eligible.Count == 0) return;
@@ -784,9 +872,9 @@ public sealed class AllocationService : IAllocationService
 
         if (maxPerGrenade.TryGetValue(grenade, out var grenadeMax))
         {
-          if (!grenadeCounts.TryGetValue(grenade, out var byPlayer))
-            byPlayer = new Dictionary<ulong, int>();
-          byPlayer.TryGetValue(sid, out var grenadeCount);
+          var grenadeCount = grenadeCounts.TryGetValue(grenade, out var byPlayer) && byPlayer.TryGetValue(sid, out var c)
+            ? c
+            : 0;
           if (grenadeCount >= grenadeMax) continue;
         }
 
@@ -817,22 +905,27 @@ public sealed class AllocationService : IAllocationService
     Team team,
     RoundType roundType,
     ulong steamId,
-    IReadOnlyDictionary<ulong, List<string>> dynamicAssignments)
+    string allocType,
+    IReadOnlyDictionary<ulong, List<string>> dynamicAssignments,
+    IReadOnlyList<string>? ctFixedGrenades,
+    IReadOnlyList<string>? tFixedGrenades)
   {
-    var cfg = _config.Config.Grenades;
-    var allocType = (cfg.AllocationType ?? "random").Trim();
-
-    var roundCfg = GetRoundGrenadeConfig(roundType, cfg);
-    var teamCfg = team == Team.CT ? roundCfg.Ct : roundCfg.T;
-
     if (allocType.Equals("fixed", StringComparison.OrdinalIgnoreCase))
-      return ApplyMaxPerGrenade(teamCfg.Fixed, cfg.MaxPerGrenade);
+    {
+      var precomputed = team == Team.CT ? ctFixedGrenades : tFixedGrenades;
+      return precomputed ?? (IEnumerable<string>)Array.Empty<string>();
+    }
 
     if (allocType.Equals("dynamic", StringComparison.OrdinalIgnoreCase))
     {
-      var grenades = dynamicAssignments.TryGetValue(steamId, out var assigned) ? assigned : (IEnumerable<string>)Array.Empty<string>();
-      return ApplyMaxPerGrenade(grenades, cfg.MaxPerGrenade);
+      return dynamicAssignments.TryGetValue(steamId, out var assigned)
+        ? assigned
+        : Array.Empty<string>();
     }
+
+    var cfg = _config.Config.Grenades;
+    var roundCfg = GetRoundGrenadeConfig(roundType, cfg);
+    var teamCfg = team == Team.CT ? roundCfg.Ct : roundCfg.T;
 
     // Default: random — roll each grenade independently.
     var result = new List<string>(teamCfg.RandomChances.Count);
@@ -851,7 +944,7 @@ public sealed class AllocationService : IAllocationService
     return result;
   }
 
-  private static IEnumerable<string> ApplyMaxPerGrenade(
+  private static IReadOnlyList<string> ApplyMaxPerGrenade(
     IEnumerable<string> grenades,
     IReadOnlyDictionary<string, int> maxPerGrenade)
   {

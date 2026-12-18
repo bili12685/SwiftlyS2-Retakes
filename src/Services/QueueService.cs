@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
+using SwiftlyS2.Shared.Convars;
 using SwiftlyS2.Shared.Misc;
 using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.Players;
@@ -28,7 +29,21 @@ public sealed class QueueService : IQueueService
   private readonly Dictionary<ulong, long> _queuePlayers = new();
   private readonly HashSet<ulong> _roundTerrorists = new();
   private readonly HashSet<ulong> _roundCounterTerrorists = new();
+  private readonly Dictionary<ulong, IPlayer> _playersBySteamIdScratch = new();
+  private readonly List<IPlayer> _teamPlayersScratch = new();
+  private readonly HashSet<ulong> _teamSteamIdsScratch = new();
+  private readonly List<ulong> _steamIdScratch = new();
   private long _nextSequence;
+
+  private string? _cachedPriorityFlagsRaw;
+  private string[] _cachedPriorityFlags = Array.Empty<string>();
+  private bool _priorityFlagsCached;
+
+  private string? _cachedImmunityFlagsRaw;
+  private string[] _cachedImmunityFlags = Array.Empty<string>();
+  private bool _immunityFlagsCached;
+
+  private IConVar<float>? _roundRestartDelayConVar;
 
   // Guards against scheduling TerminateRound more than once per round.
   // Calling TerminateRound twice within the same world-update tick (e.g. when
@@ -111,18 +126,20 @@ public sealed class QueueService : IQueueService
   /// Orders waiting players for promotion: queue priority first, then either
   /// longest-waiting or a shuffle depending on the configured mode.
   /// </summary>
-  private List<IPlayer> OrderQueueForPromotion(List<IPlayer> allPlayers)
+  private List<IPlayer> OrderQueueForPromotion(Dictionary<ulong, IPlayer> playersBySteamId)
   {
-    var eligible = _queuePlayers
-      .Select(entry => (Player: allPlayers.FirstOrDefault(p => p.SteamID == entry.Key), Entry: entry))
-      .Where(x => x.Player is not null && x.Player.IsValid)
-      .OrderBy(x => HasQueuePriority(x.Player!) ? 0 : 1);
+    var eligible = new List<(IPlayer Player, long Sequence, int PriorityRank)>(_queuePlayers.Count);
+    foreach (var (steamId, seq) in _queuePlayers)
+    {
+      if (!playersBySteamId.TryGetValue(steamId, out var player) || !player.IsValid) continue;
+      eligible.Add((player, seq, HasQueuePriority(player) ? 0 : 1));
+    }
 
     var ordered = CurrentPromotionMode() == PromotionMode.Fifo
-      ? eligible.ThenBy(x => x.Entry.Value)
-      : eligible.ThenBy(_ => _random.Next());
+      ? eligible.OrderBy(x => x.PriorityRank).ThenBy(x => x.Sequence)
+      : eligible.OrderBy(x => x.PriorityRank).ThenBy(_ => _random.Next());
 
-    return ordered.Select(x => x.Player!).ToList();
+    return ordered.Select(x => x.Player).ToList();
   }
 
   /// <summary>
@@ -142,8 +159,14 @@ public sealed class QueueService : IQueueService
   {
     if (CurrentPromotionMode() == PromotionMode.AllRandom)
     {
-      var exempt = teamPlayers.Where(HasQueuePriority).ToList();
-      var candidates = teamPlayers.Where(p => !HasQueuePriority(p)).ToList();
+      var exempt = new List<IPlayer>();
+      var candidates = new List<IPlayer>(teamPlayers.Count);
+      for (var i = 0; i < teamPlayers.Count; i++)
+      {
+        var p = teamPlayers[i];
+        if (HasQueuePriority(p)) exempt.Add(p);
+        else candidates.Add(p);
+      }
 
       var picked = candidates.OrderBy(_ => _random.Next()).Take(excessCount).ToList();
 
@@ -298,7 +321,15 @@ public sealed class QueueService : IQueueService
 
   public void Update()
   {
-    RemoveDisconnectedPlayers();
+    _playersBySteamIdScratch.Clear();
+    foreach (var p in _core.PlayerManager.GetAllPlayers())
+    {
+      if (p is null || !p.IsValid) continue;
+      var sid = p.SteamID;
+      if (sid != 0) _playersBySteamIdScratch[sid] = p;
+    }
+
+    RemoveDisconnectedPlayers(_playersBySteamIdScratch);
 
     var cfg = _config.Config.Queue;
     _logger.LogDebug("QueueService: Update: Max={Max}, Active={Active}, Queue={Queue}",
@@ -306,17 +337,17 @@ public sealed class QueueService : IQueueService
 
     // Hard-enforce MaxPlayers: any human on T/CT beyond the limit gets moved to spectator.
     // This catches players who bypassed queue tracking (engine auto-assign, warmup overflow, etc.)
-    EnforceMaxPlayers(cfg);
+    EnforceMaxPlayers(cfg, _playersBySteamIdScratch);
 
     var playersToAdd = cfg.MaxPlayers - _activePlayers.Count;
     if (playersToAdd > 0 && _queuePlayers.Count > 0)
     {
-      var allPlayers = _core.PlayerManager.GetAllPlayers().Where(p => p.IsValid).ToList();
+      var ordered = OrderQueueForPromotion(_playersBySteamIdScratch);
+      var count = Math.Min(playersToAdd, ordered.Count);
 
-      var playersToAddList = OrderQueueForPromotion(allPlayers).Take(playersToAdd).ToList();
-
-      foreach (var player in playersToAddList)
+      for (var i = 0; i < count; i++)
       {
+        var player = ordered[i];
         if (player is null || !player.IsValid) continue;
 
         MarkActive(player.SteamID);
@@ -327,34 +358,39 @@ public sealed class QueueService : IQueueService
       }
     }
 
-    HandleQueuePriority();
+    HandleQueuePriority(_playersBySteamIdScratch);
 
     // Notify queued players
     if (_activePlayers.Count >= cfg.MaxPlayers && _queuePlayers.Count > 0)
     {
-      var allPlayers = _core.PlayerManager.GetAllPlayers().Where(p => p.IsValid).ToList();
       foreach (var steamId in _queuePlayers.Keys)
       {
-        var player = allPlayers.FirstOrDefault(p => p.SteamID == steamId);
-        if (player is null || !player.IsValid) continue;
+        if (!_playersBySteamIdScratch.TryGetValue(steamId, out var player) || !player.IsValid) continue;
 
         var loc = _core.Translation.GetPlayerLocalizer(player);
         _messages.Chat(player, loc["queue.waiting", _activePlayers.Count, cfg.MaxPlayers]);
       }
     }
+
+    _playersBySteamIdScratch.Clear();
   }
 
-  private void EnforceMaxPlayers(Configuration.QueueConfig cfg)
+  private void EnforceMaxPlayers(Configuration.QueueConfig cfg, Dictionary<ulong, IPlayer> playersBySteamId)
   {
-    var allPlayers = _core.PlayerManager.GetAllPlayers().Where(p => p.IsValid).ToList();
+    _teamPlayersScratch.Clear();
+    _teamSteamIdsScratch.Clear();
 
     // Get all humans currently on T or CT
-    var teamPlayers = allPlayers
-      .Where(PlayerUtil.IsHuman)
-      .Where(p => (Team)p.Controller.TeamNum == Team.T || (Team)p.Controller.TeamNum == Team.CT)
-      .ToList();
-
-    var teamSteamIds = teamPlayers.Select(p => p.SteamID).ToHashSet();
+    foreach (var player in playersBySteamId.Values)
+    {
+      if (!PlayerUtil.IsHuman(player)) continue;
+      var team = (Team)player.Controller.TeamNum;
+      if (team == Team.T || team == Team.CT)
+      {
+        _teamPlayersScratch.Add(player);
+        _teamSteamIdsScratch.Add(player.SteamID);
+      }
+    }
 
     // Anyone tracked as active who is no longer on a team has left the round --
     // whether they chose spectator or a safety mechanism such as the AFK manager put
@@ -366,26 +402,30 @@ public sealed class QueueService : IQueueService
     // in line -- a player only enters the queue by picking a side again. (The waiting
     // queue legitimately contains spectators, so it is not pruned here; players who
     // rejoin a team were already pulled out of it by MarkActive.)
-    var departed = _activePlayers.Keys.Where(id => !teamSteamIds.Contains(id)).ToList();
-    foreach (var steamId in departed)
+    _steamIdScratch.Clear();
+    foreach (var id in _activePlayers.Keys)
     {
+      if (!_teamSteamIdsScratch.Contains(id)) _steamIdScratch.Add(id);
+    }
+
+    for (var i = 0; i < _steamIdScratch.Count; i++)
+    {
+      var steamId = _steamIdScratch[i];
       _activePlayers.Remove(steamId);
       _logger.LogDebug("QueueService: {SteamId} is no longer on a team, dropped from active", steamId);
     }
 
     // Sync _activePlayers with reality: adopt any team players the plugin has not seen
-    foreach (var p in teamPlayers)
+    for (var i = 0; i < _teamPlayersScratch.Count; i++)
     {
-      MarkActive(p.SteamID);
+      MarkActive(_teamPlayersScratch[i].SteamID);
     }
 
-    if (teamPlayers.Count <= cfg.MaxPlayers)
+    if (_teamPlayersScratch.Count <= cfg.MaxPlayers)
       return;
 
-    var maxPerTeam = cfg.MaxPlayers / 2;
-    var excessCount = teamPlayers.Count - cfg.MaxPlayers;
-
-    var toRemove = SelectForDemotion(teamPlayers, excessCount);
+    var excessCount = _teamPlayersScratch.Count - cfg.MaxPlayers;
+    var toRemove = SelectForDemotion(_teamPlayersScratch, excessCount);
 
     _state.BeginTeamChangeBypass();
     try
@@ -405,7 +445,7 @@ public sealed class QueueService : IQueueService
         var loc = _core.Translation.GetPlayerLocalizer(player);
         _messages.Chat(player, loc["queue.added"]);
         _logger.LogInformation("QueueService: [{Name}] Moved to spectator (MaxPlayers={Max} exceeded, {Total} on teams)",
-          player.Controller.PlayerName, cfg.MaxPlayers, teamPlayers.Count);
+          player.Controller.PlayerName, cfg.MaxPlayers, _teamPlayersScratch.Count);
       }
     }
     finally
@@ -414,39 +454,55 @@ public sealed class QueueService : IQueueService
     }
   }
 
-  private void HandleQueuePriority()
+  private void HandleQueuePriority(Dictionary<ulong, IPlayer> playersBySteamId)
   {
     var cfg = _config.Config.Queue;
-    if (_activePlayers.Count != cfg.MaxPlayers) return;
+    if (_queuePlayers.Count == 0 || _activePlayers.Count != cfg.MaxPlayers) return;
 
-    var allPlayers = _core.PlayerManager.GetAllPlayers().Where(p => p.IsValid).ToList();
-
-    var vipQueuePlayers = _queuePlayers.Keys
-      .Select(steamId => allPlayers.FirstOrDefault(p => p.SteamID == steamId))
-      .Where(p => p is not null && p.IsValid && HasQueuePriority(p!))
-      .ToList();
+    var vipQueuePlayers = new List<IPlayer>();
+    foreach (var steamId in _queuePlayers.Keys)
+    {
+      if (playersBySteamId.TryGetValue(steamId, out var p) && p.IsValid && HasQueuePriority(p))
+      {
+        vipQueuePlayers.Add(p);
+      }
+    }
 
     if (vipQueuePlayers.Count == 0) return;
 
-    foreach (var vipPlayer in vipQueuePlayers)
+    // Find replaceable non-VIP players once: most recently active first, by arrival
+    // sequence rather than Player.Slot so the same player is not always the victim.
+    var hasSeparateImmunity = !string.IsNullOrWhiteSpace(cfg.QueueImmunityFlags);
+    var replaceableCandidates = new List<(IPlayer Player, long Sequence)>(_activePlayers.Count);
+    foreach (var (steamId, seq) in _activePlayers)
     {
+      if (!playersBySteamId.TryGetValue(steamId, out var p) || !p.IsValid) continue;
+      if (HasQueuePriority(p)) continue;
+      if (hasSeparateImmunity && HasQueueImmunity(p)) continue;
+      replaceableCandidates.Add((p, seq));
+    }
+
+    if (replaceableCandidates.Count == 0)
+    {
+      _logger.LogDebug("QueueService: No replaceable players found");
+      return;
+    }
+
+    replaceableCandidates.Sort((a, b) => b.Sequence.CompareTo(a.Sequence));
+
+    var replaceableIndex = 0;
+    for (var i = 0; i < vipQueuePlayers.Count; i++)
+    {
+      var vipPlayer = vipQueuePlayers[i];
       if (vipPlayer is null || !vipPlayer.IsValid) continue;
 
-      // Find replaceable non-VIP players: most recently active first, by arrival
-      // sequence rather than Player.Slot so the same player is not always the victim.
-      var replaceablePlayers = _activePlayers.Keys
-        .Select(steamId => allPlayers.FirstOrDefault(p => p.SteamID == steamId))
-        .Where(p => p is not null && p.IsValid && !HasQueuePriority(p!) && !HasQueueImmunity(p!))
-        .OrderByDescending(p => _activePlayers.TryGetValue(p!.SteamID, out var seq) ? seq : long.MinValue)
-        .ToList();
-
-      if (replaceablePlayers.Count == 0)
+      if (replaceableIndex >= replaceableCandidates.Count)
       {
         _logger.LogDebug("QueueService: No replaceable players found");
         break;
       }
 
-      var replaceablePlayer = replaceablePlayers.First()!;
+      var replaceablePlayer = replaceableCandidates[replaceableIndex++].Player;
 
       // Swap the players
       if (replaceablePlayer.Controller.PawnIsAlive && replaceablePlayer.Pawn is not null)
@@ -470,30 +526,38 @@ public sealed class QueueService : IQueueService
     }
   }
 
-  private void RemoveDisconnectedPlayers()
+  private void RemoveDisconnectedPlayers(Dictionary<ulong, IPlayer> playersBySteamId)
   {
-    var allPlayers = _core.PlayerManager.GetAllPlayers().Where(p => p.IsValid).ToList();
-    var connectedSteamIds = allPlayers.Select(p => p.SteamID).ToHashSet();
-
-    var disconnectedActive = _activePlayers.Keys.Where(id => !connectedSteamIds.Contains(id)).ToList();
-    if (disconnectedActive.Count > 0)
+    _steamIdScratch.Clear();
+    foreach (var id in _activePlayers.Keys)
     {
-      _logger.LogDebug("QueueService: Removing {Count} disconnected active players", disconnectedActive.Count);
-      foreach (var id in disconnectedActive)
+      if (!playersBySteamId.ContainsKey(id)) _steamIdScratch.Add(id);
+    }
+
+    if (_steamIdScratch.Count > 0)
+    {
+      _logger.LogDebug("QueueService: Removing {Count} disconnected active players", _steamIdScratch.Count);
+      for (var i = 0; i < _steamIdScratch.Count; i++)
       {
+        var id = _steamIdScratch[i];
         _activePlayers.Remove(id);
         _roundTerrorists.Remove(id);
         _roundCounterTerrorists.Remove(id);
       }
     }
 
-    var disconnectedQueue = _queuePlayers.Keys.Where(id => !connectedSteamIds.Contains(id)).ToList();
-    if (disconnectedQueue.Count > 0)
+    _steamIdScratch.Clear();
+    foreach (var id in _queuePlayers.Keys)
     {
-      _logger.LogDebug("QueueService: Removing {Count} disconnected queue players", disconnectedQueue.Count);
-      foreach (var id in disconnectedQueue)
+      if (!playersBySteamId.ContainsKey(id)) _steamIdScratch.Add(id);
+    }
+
+    if (_steamIdScratch.Count > 0)
+    {
+      _logger.LogDebug("QueueService: Removing {Count} disconnected queue players", _steamIdScratch.Count);
+      for (var i = 0; i < _steamIdScratch.Count; i++)
       {
-        _queuePlayers.Remove(id);
+        _queuePlayers.Remove(_steamIdScratch[i]);
       }
     }
   }
@@ -543,12 +607,16 @@ public sealed class QueueService : IQueueService
     // second native call before EventRoundEnd has had a chance to flip RoundLive.
     if (_terminationScheduled) return;
 
-    var allPlayers = _core.PlayerManager.GetAllPlayers().Where(p => p.IsValid).ToList();
-
-    var tCount = allPlayers.Count(p => (Team)p.Controller.TeamNum == Team.T && p.Controller.PawnIsAlive);
-    var ctCount = allPlayers.Count(p => (Team)p.Controller.TeamNum == Team.CT && p.Controller.PawnIsAlive);
-
-    if (tCount != 0 && ctCount != 0) return;
+    var tCount = 0;
+    var ctCount = 0;
+    foreach (var p in _core.PlayerManager.GetAllPlayers())
+    {
+      if (p is null || !p.IsValid || !p.Controller.PawnIsAlive) continue;
+      var team = (Team)p.Controller.TeamNum;
+      if (team == Team.T) tCount++;
+      else if (team == Team.CT) ctCount++;
+      if (tCount > 0 && ctCount > 0) return;
+    }
 
     _logger.LogInformation("QueueService: CheckRoundDone - T:{T} CT:{CT}, scheduling round termination", tCount, ctCount);
 
@@ -556,7 +624,8 @@ public sealed class QueueService : IQueueService
 
     // Use the server's configured round-restart delay so the scoreboard is shown
     // for the expected duration (mp_round_restart_delay, defaulting to 2s).
-    var restartDelay = _core.ConVar.CreateOrFind("mp_round_restart_delay", "", 2.0f)?.Value ?? 2.0f;
+    _roundRestartDelayConVar ??= _core.ConVar.Find<float>("mp_round_restart_delay");
+    var restartDelay = _roundRestartDelayConVar?.Value ?? 2.0f;
 
     // Defer TerminateRound off the current event dispatch. Calling it synchronously
     // from inside a game event callback (e.g. EventPlayerTeam / EventClientDisconnect)
@@ -574,10 +643,17 @@ public sealed class QueueService : IQueueService
       if (IsUnsafeForTermination(currentRules)) return;
       if (!_state.RoundLive) return;
 
-      var players = _core.PlayerManager.GetAllPlayers().Where(p => p.IsValid).ToList();
-      var tAlive = players.Count(p => (Team)p.Controller.TeamNum == Team.T && p.Controller.PawnIsAlive);
-      var ctAlive = players.Count(p => (Team)p.Controller.TeamNum == Team.CT && p.Controller.PawnIsAlive);
-      if (tAlive != 0 && ctAlive != 0) return;
+      var allCurrentPlayers = _core.PlayerManager.GetAllPlayers();
+      var tAlive = 0;
+      var ctAlive = 0;
+      foreach (var p in allCurrentPlayers)
+      {
+        if (p is null || !p.IsValid || !p.Controller.PawnIsAlive) continue;
+        var team = (Team)p.Controller.TeamNum;
+        if (team == Team.T) tAlive++;
+        else if (team == Team.CT) ctAlive++;
+        if (tAlive > 0 && ctAlive > 0) return;
+      }
 
       var currentReason = ctAlive == 0 ? RoundEndReason.TerroristsWin : RoundEndReason.CTsWin;
 
@@ -590,9 +666,12 @@ public sealed class QueueService : IQueueService
         _logger.LogWarning("QueueService: Failed to terminate round: {Error}", ex.Message);
 
         // Fallback: kill all remaining players to force round end
-        foreach (var player in players.Where(p => p.Controller.PawnIsAlive && p.Pawn is not null))
+        foreach (var player in allCurrentPlayers)
         {
-          player.Pawn!.CommitSuicide(false, true);
+          if (player is not null && player.IsValid && player.Controller.PawnIsAlive && player.Pawn is not null)
+          {
+            player.Pawn.CommitSuicide(false, true);
+          }
         }
       }
     });
@@ -610,12 +689,11 @@ public sealed class QueueService : IQueueService
     _roundTerrorists.Clear();
     _roundCounterTerrorists.Clear();
 
-    var allPlayers = _core.PlayerManager.GetAllPlayers().Where(p => p.IsValid).ToList();
-
-    foreach (var steamId in _activePlayers.Keys)
+    foreach (var player in _core.PlayerManager.GetAllPlayers())
     {
-      var player = allPlayers.FirstOrDefault(p => p.SteamID == steamId);
       if (player is null || !player.IsValid) continue;
+      var steamId = player.SteamID;
+      if (!_activePlayers.ContainsKey(steamId)) continue;
 
       var team = (Team)player.Controller.TeamNum;
       if (team == Team.T)
@@ -657,15 +735,46 @@ public sealed class QueueService : IQueueService
     _logger.LogDebug("QueueService: Reset all queues, sequence restarted");
   }
 
+  private string[] GetPriorityFlags()
+  {
+    var raw = _config.Config.Queue.QueuePriorityFlags;
+    if (_priorityFlagsCached && string.Equals(raw, _cachedPriorityFlagsRaw, StringComparison.Ordinal))
+    {
+      return _cachedPriorityFlags;
+    }
+
+    _cachedPriorityFlagsRaw = raw;
+    _cachedPriorityFlags = string.IsNullOrWhiteSpace(raw)
+      ? Array.Empty<string>()
+      : raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    _priorityFlagsCached = true;
+    return _cachedPriorityFlags;
+  }
+
+  private string[] GetImmunityFlags()
+  {
+    var raw = _config.Config.Queue.QueueImmunityFlags;
+    if (_immunityFlagsCached && string.Equals(raw, _cachedImmunityFlagsRaw, StringComparison.Ordinal))
+    {
+      return _cachedImmunityFlags;
+    }
+
+    _cachedImmunityFlagsRaw = raw;
+    _cachedImmunityFlags = string.IsNullOrWhiteSpace(raw)
+      ? Array.Empty<string>()
+      : raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    _immunityFlagsCached = true;
+    return _cachedImmunityFlags;
+  }
+
   private bool HasQueuePriority(IPlayer player)
   {
-    var flags = _config.Config.Queue.QueuePriorityFlags;
-    if (string.IsNullOrWhiteSpace(flags)) return false;
+    var flagList = GetPriorityFlags();
+    if (flagList.Length == 0) return false;
 
-    var flagList = flags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-    foreach (var flag in flagList)
+    for (var i = 0; i < flagList.Length; i++)
     {
-      if (_core.Permission.PlayerHasPermission(player.SteamID, flag))
+      if (_core.Permission.PlayerHasPermission(player.SteamID, flagList[i]))
       {
         return true;
       }
@@ -676,17 +785,16 @@ public sealed class QueueService : IQueueService
 
   private bool HasQueueImmunity(IPlayer player)
   {
-    var flags = _config.Config.Queue.QueueImmunityFlags;
-    if (string.IsNullOrWhiteSpace(flags))
+    var flagList = GetImmunityFlags();
+    if (flagList.Length == 0)
     {
       // Fall back to priority flags if immunity not specified
       return HasQueuePriority(player);
     }
 
-    var flagList = flags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-    foreach (var flag in flagList)
+    for (var i = 0; i < flagList.Length; i++)
     {
-      if (_core.Permission.PlayerHasPermission(player.SteamID, flag))
+      if (_core.Permission.PlayerHasPermission(player.SteamID, flagList[i]))
       {
         return true;
       }
@@ -697,15 +805,19 @@ public sealed class QueueService : IQueueService
 
   public string DebugSummary()
   {
-    var allPlayers = _core.PlayerManager.GetAllPlayers().Where(p => p.IsValid).ToList();
+    var activeNames = new List<string>(_activePlayers.Count);
+    foreach (var id in _activePlayers.Keys)
+    {
+      var p = _core.PlayerManager.GetPlayerFromSteamId(id);
+      activeNames.Add(p is not null && p.IsValid ? (p.Controller?.PlayerName ?? id.ToString()) : id.ToString());
+    }
 
-    var activeNames = _activePlayers.Keys
-      .Select(id => allPlayers.FirstOrDefault(p => p.SteamID == id)?.Controller?.PlayerName ?? id.ToString())
-      .ToList();
-
-    var queueNames = _queuePlayers.Keys
-      .Select(id => allPlayers.FirstOrDefault(p => p.SteamID == id)?.Controller?.PlayerName ?? id.ToString())
-      .ToList();
+    var queueNames = new List<string>(_queuePlayers.Count);
+    foreach (var id in _queuePlayers.Keys)
+    {
+      var p = _core.PlayerManager.GetPlayerFromSteamId(id);
+      queueNames.Add(p is not null && p.IsValid ? (p.Controller?.PlayerName ?? id.ToString()) : id.ToString());
+    }
 
     return $"Active ({_activePlayers.Count}): [{string.Join(", ", activeNames)}] | Queue ({_queuePlayers.Count}): [{string.Join(", ", queueNames)}]";
   }

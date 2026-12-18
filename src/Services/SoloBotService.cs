@@ -15,11 +15,13 @@ public sealed class SoloBotService : ISoloBotService
 
   private readonly IConVar<bool> _enabled;
   private readonly IConVar<int> _difficulty;
+  private IConVar<int>? _botQuotaConVar;
 
   private long _lastActionTick;
   private const int ActionCooldownMs = 2000;
 
   private bool _wasEnabled;
+  private bool _updateScheduled;
 
   public SoloBotService(ISwiftlyCore core, ILogger logger)
   {
@@ -32,13 +34,37 @@ public sealed class SoloBotService : ISoloBotService
 
   public void UpdateSoloBot()
   {
+    // Coalesce burst calls within the same tick (e.g. OnRoundPrestart + N OnPlayerSpawnPost)
+    // into a single evaluation on the next tick.
+    if (_updateScheduled) return;
+    _updateScheduled = true;
+
+    _core.Scheduler.NextTick(() =>
+    {
+      _updateScheduled = false;
+      UpdateSoloBotCore();
+    });
+  }
+
+  private void UpdateSoloBotCore()
+  {
     try
     {
       var nowTick = Environment.TickCount64;
+      _botQuotaConVar ??= _core.ConVar.Find<int>("bot_quota");
+      var botQuota = _botQuotaConVar?.Value ?? 0;
+
       if (!_enabled.Value)
       {
-        var botQuota = _core.ConVar.Find<int>("bot_quota")?.Value ?? 0;
-        var botsPresent = _core.PlayerManager.GetAllPlayers().Any(p => p.IsValid && PlayerUtil.IsBot(p));
+        var botsPresent = false;
+        foreach (var p in _core.PlayerManager.GetAllPlayers())
+        {
+          if (p is not null && p.IsValid && PlayerUtil.IsBot(p))
+          {
+            botsPresent = true;
+            break;
+          }
+        }
 
         if ((_wasEnabled || botQuota > 0 || botsPresent) && nowTick - _lastActionTick >= ActionCooldownMs)
         {
@@ -52,49 +78,63 @@ public sealed class SoloBotService : ISoloBotService
       }
 
       _wasEnabled = true;
-      var players = _core.PlayerManager.GetAllPlayers().Where(p => p.IsValid).ToList();
 
-      var humansPlaying = players
-        .Where(PlayerUtil.IsHuman)
-        .Where(p => (Team)p.Controller.TeamNum == Team.T || (Team)p.Controller.TeamNum == Team.CT)
-        .ToList();
+      var humansPlayingCount = 0;
+      IPlayer? firstHuman = null;
+      var botsPresentAny = false;
+      IPlayer? firstPlayingBot = null;
 
-      if (humansPlaying.Count >= 2)
+      foreach (var p in _core.PlayerManager.GetAllPlayers())
       {
-        if (nowTick - _lastActionTick >= ActionCooldownMs)
+        if (p is null || !p.IsValid) continue;
+
+        var team = (Team)p.Controller.TeamNum;
+        var isPlaying = team == Team.T || team == Team.CT;
+
+        if (PlayerUtil.IsHuman(p))
+        {
+          if (isPlaying)
+          {
+            humansPlayingCount++;
+            firstHuman ??= p;
+          }
+        }
+        else
+        {
+          botsPresentAny = true;
+          if (isPlaying && firstPlayingBot is null)
+          {
+            firstPlayingBot = p;
+          }
+        }
+      }
+
+      if (humansPlayingCount >= 2)
+      {
+        if ((botsPresentAny || botQuota > 0) && nowTick - _lastActionTick >= ActionCooldownMs)
         {
           _lastActionTick = nowTick;
-          _logger.LogPluginDebug("Retakes: solo-bot: disabling bots (humansPlaying={Humans})", humansPlaying.Count);
+          _logger.LogPluginDebug("Retakes: solo-bot: disabling bots (humansPlaying={Humans})", humansPlayingCount);
           DisableBots();
         }
         return;
       }
 
-      if (humansPlaying.Count == 0)
+      if (humansPlayingCount == 0 || firstHuman is null)
       {
         return;
       }
 
-      var human = humansPlaying[0];
-      var humanTeam = (Team)human.Controller.TeamNum;
+      var humanTeam = (Team)firstHuman.Controller.TeamNum;
       var desiredBotTeam = humanTeam == Team.T ? Team.CT : Team.T;
 
-      var bots = players
-        .Where(PlayerUtil.IsBot)
-        .ToList();
-
-      var botsPlaying = bots
-        .Where(p => (Team)p.Controller.TeamNum == Team.T || (Team)p.Controller.TeamNum == Team.CT)
-        .ToList();
-
-      if (botsPlaying.Count > 0)
+      if (firstPlayingBot is not null)
       {
-        var bot = botsPlaying[0];
-        var botTeam = (Team)bot.Controller.TeamNum;
+        var botTeam = (Team)firstPlayingBot.Controller.TeamNum;
         if (botTeam == humanTeam)
         {
           _logger.LogPluginDebug("Retakes: solo-bot: moving existing bot to opposite team (botTeam={BotTeam}, humanTeam={HumanTeam})", botTeam, humanTeam);
-          bot.SwitchTeam(desiredBotTeam);
+          firstPlayingBot.SwitchTeam(desiredBotTeam);
           _lastActionTick = nowTick;
         }
         return;
@@ -117,14 +157,13 @@ public sealed class SoloBotService : ISoloBotService
       _core.Engine.ExecuteCommand($"bot_join_team {joinTeam}");
       _core.Engine.ExecuteCommand("bot_quota 1");
 
-      var quotaVar = _core.ConVar.Find<int>("bot_quota");
-      if (quotaVar is not null)
+      if (_botQuotaConVar is not null)
       {
         _logger.LogPluginDebug(
           "Retakes: solo-bot: enforced quota (humansPlaying={Humans}) desiredTeam={Team} bot_quota={Quota}",
-          humansPlaying.Count,
+          humansPlayingCount,
           joinTeam,
-          quotaVar.Value);
+          _botQuotaConVar.Value);
       }
     }
     catch (Exception ex)
