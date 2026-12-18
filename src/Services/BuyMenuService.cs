@@ -33,12 +33,13 @@ public sealed class BuyMenuService : IBuyMenuService
   private IConVar<int>? _mpMaxMoney;
   private IConVar<int>? _mpStartMoney;
   private IConVar<int>? _mpAfterRoundMoney;
-  private IConVar<int>? _mpPlayerCashAwards;
-  private IConVar<int>? _mpTeamCashAwards;
+  private IConVar<bool>? _mpPlayerCashAwards;
+  private IConVar<bool>? _mpTeamCashAwards;
   private IConVar<float>? _mpBuyTime;
   private IConVar<int>? _mpBuyAnywhere;
-  private IConVar<int>? _mpBuyAllowGrenades;
+  private IConVar<bool>? _mpBuyAllowGrenades;
   private IConVar<int>? _mpBuyAllowGuns;
+  private readonly HashSet<string> _fallbackConVars = new(StringComparer.Ordinal);
 
   private HashSet<string> _allowedWeapons = new(StringComparer.OrdinalIgnoreCase);
   private RoundType? _cachedAllowedRoundType;
@@ -106,9 +107,46 @@ public sealed class BuyMenuService : IBuyMenuService
     }
   }
 
+  private void EnsureConVarBool(ref IConVar<bool>? cache, string name, bool desired)
+  {
+    if (cache is null && !_fallbackConVars.Contains(name))
+    {
+      try
+      {
+        cache = _core.ConVar.Find<bool>(name);
+      }
+      catch
+      {
+        _fallbackConVars.Add(name);
+      }
+    }
+
+    if (cache is not null)
+    {
+      if (cache.Value != desired)
+      {
+        cache.Value = desired;
+      }
+      return;
+    }
+
+    _core.Engine.ExecuteCommand($"{name} {(desired ? 1 : 0)}");
+  }
+
   private void EnsureConVarInt(ref IConVar<int>? cache, string name, int desired)
   {
-    cache ??= _core.ConVar.Find<int>(name);
+    if (cache is null && !_fallbackConVars.Contains(name))
+    {
+      try
+      {
+        cache = _core.ConVar.Find<int>(name);
+      }
+      catch
+      {
+        _fallbackConVars.Add(name);
+      }
+    }
+
     if (cache is not null)
     {
       if (cache.Value != desired)
@@ -123,7 +161,18 @@ public sealed class BuyMenuService : IBuyMenuService
 
   private void EnsureConVarFloat(ref IConVar<float>? cache, string name, float desired)
   {
-    cache ??= _core.ConVar.Find<float>(name);
+    if (cache is null && !_fallbackConVars.Contains(name))
+    {
+      try
+      {
+        cache = _core.ConVar.Find<float>(name);
+      }
+      catch
+      {
+        _fallbackConVars.Add(name);
+      }
+    }
+
     if (cache is not null)
     {
       if (MathF.Abs(cache.Value - desired) > 0.0001f)
@@ -143,8 +192,8 @@ public sealed class BuyMenuService : IBuyMenuService
       EnsureConVarInt(ref _mpMaxMoney, "mp_maxmoney", 0);
       EnsureConVarInt(ref _mpStartMoney, "mp_startmoney", 0);
       EnsureConVarInt(ref _mpAfterRoundMoney, "mp_afterroundmoney", 0);
-      EnsureConVarInt(ref _mpPlayerCashAwards, "mp_playercashawards", 0);
-      EnsureConVarInt(ref _mpTeamCashAwards, "mp_teamcashawards", 0);
+      EnsureConVarBool(ref _mpPlayerCashAwards, "mp_playercashawards", false);
+      EnsureConVarBool(ref _mpTeamCashAwards, "mp_teamcashawards", false);
       EnsureConVarFloat(ref _mpBuyTime, "mp_buytime", 0f);
       return;
     }
@@ -157,12 +206,12 @@ public sealed class BuyMenuService : IBuyMenuService
     EnsureConVarInt(ref _mpMaxMoney, "mp_maxmoney", 16000);
     EnsureConVarInt(ref _mpStartMoney, "mp_startmoney", 0);
     EnsureConVarInt(ref _mpAfterRoundMoney, "mp_afterroundmoney", 0);
-    EnsureConVarInt(ref _mpPlayerCashAwards, "mp_playercashawards", 0);
-    EnsureConVarInt(ref _mpTeamCashAwards, "mp_teamcashawards", 0);
+    EnsureConVarBool(ref _mpPlayerCashAwards, "mp_playercashawards", false);
+    EnsureConVarBool(ref _mpTeamCashAwards, "mp_teamcashawards", false);
 
     EnsureConVarFloat(ref _mpBuyTime, "mp_buytime", buyTimeMinutes);
     EnsureConVarInt(ref _mpBuyAnywhere, "mp_buy_anywhere", 1);
-    EnsureConVarInt(ref _mpBuyAllowGrenades, "mp_buy_allow_grenades", 0);
+    EnsureConVarBool(ref _mpBuyAllowGrenades, "mp_buy_allow_grenades", false);
 
     _logger.LogPluginDebug("Retakes: Buy menu enabled - mp_buy_anywhere=1 buytime={BuyTimeSec}s", buyTimeSec);
   }
@@ -479,7 +528,13 @@ public sealed class BuyMenuService : IBuyMenuService
       }
 
       var loc = _core.Translation.GetPlayerLocalizer(player);
-      _messages.Chat(player, loc["buy.restricted", GetWeaponDisplayName(normalizedName), roundType]);
+      var roundTypeKey = roundType switch
+      {
+        RoundType.Pistol => "round.type.pistol",
+        RoundType.HalfBuy => "round.type.half_buy",
+        _ => "round.type.full_buy"
+      };
+      _messages.Chat(player, loc["buy.restricted", GetWeaponDisplayName(normalizedName), loc[roundTypeKey]]);
     });
 
     return HookResult.Handled;

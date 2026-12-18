@@ -9,6 +9,7 @@ using SwiftlyS2_Retakes.DependencyInjection;
 using SwiftlyS2_Retakes.Handlers;
 using SwiftlyS2_Retakes.Interfaces;
 using SwiftlyS2_Retakes.Logging;
+using SwiftlyS2_Retakes.Menu;
 using SwiftlyS2_Retakes.Services;
 
 namespace SwiftlyS2_Retakes;
@@ -52,6 +53,8 @@ public partial class SwiftlyS2_Retakes : BasePlugin
     private ISoloBotService? _soloBot;
     private IAfkManagerService? _afkManager;
     private IGameMessageSuppressionService? _gameMsgSuppression;
+    private WeaponCatalogHelper? _weaponCatalog;
+    private IRetakesMenuService? _menuService;
 
     // Handlers
     private MapEventHandlers? _mapEventHandlers;
@@ -173,6 +176,8 @@ public partial class SwiftlyS2_Retakes : BasePlugin
         _soloBot = _serviceProvider.GetRequiredService<ISoloBotService>();
         _afkManager = _serviceProvider.GetRequiredService<IAfkManagerService>();
         _gameMsgSuppression = _serviceProvider.GetRequiredService<IGameMessageSuppressionService>();
+        _weaponCatalog = _serviceProvider.GetRequiredService<WeaponCatalogHelper>();
+        _menuService = _serviceProvider.GetRequiredService<IRetakesMenuService>();
 
         _weaponAliasConfig.LoadOrCreate();
         _prefs.Initialize();
@@ -188,7 +193,7 @@ public partial class SwiftlyS2_Retakes : BasePlugin
           _pawnLifecycle, _clutch, _prefs, _state, _config, _queue, _damageReport, _soloBot, _allocation, _spawnManager);
 
         _commandHandlers = new CommandHandlers(
-                    _mapConfig, _spawnManager, _pawnLifecycle, _spawnViz, _state, _prefs, _config, _weaponAliasConfig, _smokeScenario, _allocation, _messages, _afkManager);
+                    _mapConfig, _spawnManager, _pawnLifecycle, _spawnViz, _state, _prefs, _config, _weaponAliasConfig, _smokeScenario, _allocation, _messages, _afkManager, _weaponCatalog, _menuService);
 
         _mapEventHandlers = new MapEventHandlers(mapName =>
         {
@@ -300,6 +305,8 @@ public partial class SwiftlyS2_Retakes : BasePlugin
         _soloBot = null;
         _afkManager = null;
         _gameMsgSuppression = null;
+        _weaponCatalog = null;
+        _menuService = null;
 
         // Dispose service provider and all registered services
         ServiceProviderFactory.DisposeServiceProvider(_serviceProvider);

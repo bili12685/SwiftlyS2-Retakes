@@ -7,6 +7,7 @@ using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.Players;
 using SwiftlyS2_Retakes.Models;
 using SwiftlyS2_Retakes.Interfaces;
+using SwiftlyS2_Retakes.Menu;
 using SwiftlyS2_Retakes.Utils;
 
 namespace SwiftlyS2_Retakes.Services;
@@ -300,7 +301,7 @@ public sealed class SpawnManager : ISpawnManager
       var targetPlayer = player;
       _pawnLifecycle.WhenPawnReady(targetPlayer, _ =>
       {
-        var menu = BuildCtSpawnMenu(bombsite, spawns);
+        var menu = BuildCtSpawnMenu(targetPlayer, bombsite, spawns);
         menu.Closed += session =>
         {
           var p = session.Player;
@@ -317,30 +318,34 @@ public sealed class SpawnManager : ISpawnManager
     }
   }
 
-  private IMenu BuildCtSpawnMenu(Bombsite bombsite, List<Spawn> spawns)
+  private IMenu BuildCtSpawnMenu(IPlayer player, Bombsite bombsite, List<Spawn> spawns)
   {
+    var loc = _core.Translation.GetPlayerLocalizer(player);
     var builder = _core.Menu.CreateMenu("retakes.spawns")
-      .WithTitle("Spawn Menu");
+      .WithTitle(loc["menu.ct_spawns.title", bombsite])
+      .AddHeader(RetakesMenuTheme.SectionHeader(loc["menu.ct_spawns.header"], RetakesMenuTheme.CtColor))
+      .AddHeader(RetakesMenuTheme.Divider(RetakesMenuTheme.CtColor));
 
     foreach (var s in spawns)
     {
       var label = string.IsNullOrWhiteSpace(s.Name) ? $"#{s.Id}" : $"#{s.Id} - {s.Name}";
-      builder.Add(new ButtonComponent(label, ctx =>
-      {
-        var pawn = ctx.Player.Pawn;
-        if (pawn is not null && pawn.IsValid)
+      builder.Add(RetakesMenuTheme.Button(
+        label,
+        ctx =>
         {
-          pawn.Teleport(s.Position, s.Angle, Vector.Zero);
-        }
-        else
-        {
-          _pawnLifecycle.WhenPawnReady(ctx.Player, p => p.Teleport(s.Position, s.Angle, Vector.Zero));
-        }
-        return ValueTask.CompletedTask;
-      })
-      {
-        CloseOnSelect = false
-      });
+          var pawn = ctx.Player.Pawn;
+          if (pawn is not null && pawn.IsValid)
+          {
+            pawn.Teleport(s.Position, s.Angle, Vector.Zero);
+          }
+          else
+          {
+            _pawnLifecycle.WhenPawnReady(ctx.Player, p => p.Teleport(s.Position, s.Angle, Vector.Zero));
+          }
+          return ValueTask.CompletedTask;
+        },
+        closeOnSelect: false,
+        focusColor: RetakesMenuTheme.CtColor));
     }
 
     return builder.Build();

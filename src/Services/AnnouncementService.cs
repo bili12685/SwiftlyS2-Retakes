@@ -46,42 +46,25 @@ public sealed class AnnouncementService : IAnnouncementService
       else if (team == Team.T) tAlive++;
     }
 
-    var roundTypeText = roundType switch
+    var roundTypeKey = roundType switch
     {
-      RoundType.Pistol => "Pistol",
-      RoundType.HalfBuy => "HalfBuy",
-      _ => "FullBuy"
-    };
-
-    var roundModeText = roundType switch
-    {
-      RoundType.Pistol => "Pistol",
-      RoundType.HalfBuy => "Half Buy",
-      _ => "Full Buy"
+      RoundType.Pistol => "round.type.pistol",
+      RoundType.HalfBuy => "round.type.half_buy",
+      _ => "round.type.full_buy"
     };
 
     var img = bombsite == Bombsite.A
       ? _config.Config.Announcement.BombsiteAimg
       : _config.Config.Announcement.BombsiteBimg;
 
-    var htmlMessage =
-      $"<div style='text-align:center;'>" +
-      $"<img src='{img}' width='320' height='40' style='margin-bottom: 10px;'></img>" +
-      $"<br>" +
-      $"<font class='fontSize-m' color='white'>Mode: </font><b><font class='fontSize-m' color='#ff4d4d'>{roundModeText}</font></b><br>" +
-      $"<font class='fontSize-m' color='white'>" +
-      $"<font color='#4da3ff'>{ctAlive}</font> vs " +
-      $"<font color='#ff4d4d'>{tAlive}</font>" +
-      $"</font>" +
-      $"</div>";
-
     foreach (var player in allPlayers)
     {
       if (player is null || !player.IsValid) continue;
       var loc = _core.Translation.GetPlayerLocalizer(player);
+      var localizedRoundType = loc[roundTypeKey];
 
       // Round info: send "Now" and retake/defend as separate chat messages
-      _messages.Chat(player, "\n" + loc["round.now", roundTypeText].Colored());
+      _messages.Chat(player, "\n" + loc["round.now", localizedRoundType].Colored());
 
       var playerTeam = (Team)player.Controller.TeamNum;
       if (playerTeam == Team.CT)
@@ -93,11 +76,22 @@ public sealed class AnnouncementService : IAnnouncementService
         _messages.Chat(player, loc["round.defend", site, tAlive, ctAlive].Colored());
       }
 
+      var htmlMessage =
+        $"<div style='text-align:center;'>" +
+        $"<img src='{img}' width='320' height='40' style='margin-bottom: 10px;'></img>" +
+        $"<br>" +
+        $"<font class='fontSize-m' color='white'>{loc["announcement.mode_label"]}: </font><b><font class='fontSize-m' color='#ff4d4d'>{localizedRoundType}</font></b><br>" +
+        $"<font class='fontSize-m' color='white'>" +
+        $"<font color='#4da3ff'>{ctAlive}</font> vs " +
+        $"<font color='#ff4d4d'>{tAlive}</font>" +
+        $"</font>" +
+        $"</div>";
+
       player.SendCenterHTML(htmlMessage);
 
       if (buyMenuEnabled)
       {
-        player.SendCenter("Press [B] to change weapons");
+        player.SendCenter(loc["announcement.press_b_hint"]);
       }
     }
   }
@@ -117,23 +111,25 @@ public sealed class AnnouncementService : IAnnouncementService
 
   public void AnnounceTeamWin(Team winner, int consecutiveWins)
   {
+    var winnerKey = winner switch
+    {
+      Team.CT => "team.ct",
+      Team.T => "team.t",
+      _ => null
+    };
+    if (winnerKey is null) return;
+
     foreach (var player in _core.PlayerManager.GetAllPlayers())
     {
       if (player is null || !player.IsValid) continue;
       var loc = _core.Translation.GetPlayerLocalizer(player);
+      var winnerName = loc[winnerKey];
 
-      if (winner == Team.CT)
-      {
-        _messages.Chat(player, "\n" + loc["round.win_message", "Counter-Terrorists"].Colored());
-      }
-      else if (winner == Team.T)
-      {
-        _messages.Chat(player, "\n" + loc["round.win_message", "Terrorists"].Colored());
-      }
+      _messages.Chat(player, "\n" + loc["round.win_message", winnerName].Colored());
 
       if (consecutiveWins > 1)
       {
-        _messages.Chat(player, loc["round.win_streak", consecutiveWins].Colored());
+        _messages.Chat(player, loc["round.win_streak", consecutiveWins, winnerName].Colored());
       }
     }
   }

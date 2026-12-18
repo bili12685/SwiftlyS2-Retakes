@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using SwiftlyS2_Retakes.Interfaces;
+using SwiftlyS2_Retakes.Menu;
 using SwiftlyS2_Retakes.Services;
 
 namespace SwiftlyS2_Retakes.DependencyInjection;
@@ -50,6 +51,10 @@ public static class ServiceCollectionExtensions
     services.AddSingleton<ISoloBotService, SoloBotService>();
     services.AddSingleton<IAfkManagerService, AfkManagerService>();
     services.AddSingleton<IGameMessageSuppressionService, GameMessageSuppressionService>();
+
+    // Register menu services
+    services.AddSingleton<WeaponCatalogHelper>();
+    services.AddSingleton<IRetakesMenuService, RetakesMenuService>();
 
     return services;
   }

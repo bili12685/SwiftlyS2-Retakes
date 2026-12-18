@@ -20,6 +20,9 @@ public sealed class AllocationService : IAllocationService
 
   public RoundType? CurrentRoundType { get; private set; }
   public bool InstantSwapEnabled => _instantSwap.Value;
+  public bool IsAwpAllocationEnabled => _awpEnabled.Value && _awpPerTeam.Value > 0;
+  public bool IsSsg08AllocationEnabled => _ssg08Enabled.Value && _ssg08PerTeam.Value > 0;
+  public bool IsSsg08HalfBuyAllocationEnabled => _ssg08HalfEnabled.Value && _ssg08HalfPerTeam.Value > 0;
 
   private bool _stripWeaponsDisabled;
 

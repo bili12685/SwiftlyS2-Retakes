@@ -27,6 +27,21 @@ public interface IAllocationService
   bool InstantSwapEnabled { get; }
 
   /// <summary>
+  /// Whether AWP preference allocation is currently enabled (<c>AwpEnabled</c> and <c>AwpPerTeam &gt; 0</c>).
+  /// </summary>
+  bool IsAwpAllocationEnabled { get; }
+
+  /// <summary>
+  /// Whether SSG 08 preference allocation on FullBuy is currently enabled (<c>Ssg08Enabled</c> and <c>Ssg08PerTeam &gt; 0</c>).
+  /// </summary>
+  bool IsSsg08AllocationEnabled { get; }
+
+  /// <summary>
+  /// Whether SSG 08 preference allocation on HalfBuy is currently enabled (<c>Ssg08HalfEnabled</c> and <c>Ssg08HalfPerTeam &gt; 0</c>).
+  /// </summary>
+  bool IsSsg08HalfBuyAllocationEnabled { get; }
+
+  /// <summary>
   /// Selects the round type for the current round.
   /// </summary>
   /// <returns>The selected round type</returns>

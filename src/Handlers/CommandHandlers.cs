@@ -1,13 +1,12 @@
 using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.Commands;
-using SwiftlyS2.Shared.Menu;
-using SwiftlyS2.Shared.Menu.Components;
 using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.Players;
 using SwiftlyS2.Shared.SchemaDefinitions;
 using SwiftlyS2_Retakes.Configuration;
 using SwiftlyS2_Retakes.Constants;
 using SwiftlyS2_Retakes.Interfaces;
+using SwiftlyS2_Retakes.Menu;
 using SwiftlyS2_Retakes.Models;
 using System;
 using System.Collections.Generic;
@@ -32,6 +31,8 @@ public sealed class CommandHandlers
   private readonly ISmokeScenarioService _smokeScenario;
   private readonly IAllocationService _allocation;
   private readonly IAfkManagerService _afkManager;
+  private readonly WeaponCatalogHelper _weaponCatalog;
+  private readonly IRetakesMenuService _menuService;
 
   private readonly IMessageService _messages;
   private readonly List<Guid> _commandGuids = new();
@@ -49,7 +50,9 @@ public sealed class CommandHandlers
     ISmokeScenarioService smokeScenario,
     IAllocationService allocation,
     IMessageService messages,
-    IAfkManagerService afkManager
+    IAfkManagerService afkManager,
+    WeaponCatalogHelper weaponCatalog,
+    IRetakesMenuService menuService
   )
   {
     _mapConfig = mapConfig;
@@ -64,6 +67,8 @@ public sealed class CommandHandlers
     _allocation = allocation;
     _messages = messages;
     _afkManager = afkManager;
+    _weaponCatalog = weaponCatalog;
+    _menuService = menuService;
   }
 
   public void Register(ISwiftlyCore core)
@@ -97,6 +102,8 @@ public sealed class CommandHandlers
     _commandGuids.Add(core.Command.RegisterCommand("guns", Guns, registerRaw: true));
     _commandGuids.Add(core.Command.RegisterCommand("gun", SelectGun, registerRaw: true));
     _commandGuids.Add(core.Command.RegisterCommand("retake", Retake, registerRaw: true));
+    _commandGuids.Add(core.Command.RegisterCommand("retakeadmin", RetakeAdmin, registerRaw: true));
+    _commandGuids.Add(core.Command.RegisterCommand("radmin", RetakeAdmin, registerRaw: true));
     _commandGuids.Add(core.Command.RegisterCommand("spawns", Spawns, registerRaw: true));
     // NOTE: `!awp` is intentionally NOT registered here — it comes from the
     // alias loop below (guns.jsonc maps `weapon_awp` → ["awp", "sniper"]).
@@ -108,6 +115,8 @@ public sealed class CommandHandlers
 
     _commandGuids.Add(core.Command.RegisterCommand("debugqueues", DebugQueues, registerRaw: true));
 
+    _menuService.SetReloadConfigHandler(ReloadCfgFromMenu);
+
     RegisterAliasCommands(core);
   }
 
@@ -115,8 +124,8 @@ public sealed class CommandHandlers
   {
     foreach (var alias in _weaponAliasConfig.AllAliases)
     {
-      var captured = alias;
-      _aliasCommandGuids.Add(core.Command.RegisterCommand(captured, ctx => SelectGunByAlias(ctx, captured), registerRaw: true));
+      var resolvedWeapon = _weaponCatalog.ResolveWeaponName(alias);
+      _aliasCommandGuids.Add(core.Command.RegisterCommand(alias, ctx => SelectGunByResolvedWeapon(ctx, resolvedWeapon), registerRaw: true));
     }
   }
 
@@ -260,24 +269,41 @@ public sealed class CommandHandlers
       return;
     }
 
-    _state.SetShowingSpawnsForBombsite(null);
-    _spawnViz.HideSpawns();
-
-    core.Engine.ExecuteCommand("mp_warmup_pausetimer 0");
-    core.Engine.ExecuteCommand("mp_warmup_end");
-
-    // Ensure config is re-applied after leaving edit mode (warmup end)
-    core.Scheduler.DelayBySeconds(1.0f, () =>
+    void RunStopEditing()
     {
+      _state.SetShowingSpawnsForBombsite(null);
+      _spawnViz.HideSpawns();
+
+      core.Engine.ExecuteCommand("mp_warmup_pausetimer 0");
+      core.Engine.ExecuteCommand("mp_warmup_end");
+
+      // Ensure config is re-applied after leaving edit mode (warmup end)
+      core.Scheduler.DelayBySeconds(1.0f, () =>
+      {
         _config.ApplyToConvars(false);
-    });
+      });
 
-    // Reload from disk so external edits (e.g. spawn names) apply immediately without server restart.
-    if (_mapConfig.LoadedMapName is not null && _mapConfig.Load(_mapConfig.LoadedMapName))
-    {
-      _spawnManager.SetSpawns(_mapConfig.Spawns);
+      // Reload from disk so external edits (e.g. spawn names) apply immediately without server restart.
+      if (_mapConfig.LoadedMapName is not null && _mapConfig.Load(_mapConfig.LoadedMapName))
+      {
+        _spawnManager.SetSpawns(_mapConfig.Spawns);
+      }
     }
 
+    if (context.IsSentByPlayer && context.Sender is not null)
+    {
+      var caller = context.Sender;
+      core.Scheduler.NextTick(() =>
+      {
+        RunStopEditing();
+        if (!caller.IsValid) return;
+        var loc = core.Translation.GetPlayerLocalizer(caller);
+        _messages.Chat(caller, loc["command.stopediting.stopped"].Colored());
+      });
+      return;
+    }
+
+    RunStopEditing();
     context.Reply(Tr(context, "command.stopediting.stopped"));
   }
 
@@ -508,6 +534,32 @@ public sealed class CommandHandlers
       return;
     }
 
+    var core = _core;
+    if (context.IsSentByPlayer && context.Sender is not null && core is not null)
+    {
+      var caller = context.Sender;
+      core.Scheduler.NextTick(() =>
+      {
+        if (!caller.IsValid) return;
+        var loc = core.Translation.GetPlayerLocalizer(caller);
+        if (_mapConfig.LoadedMapName is null)
+        {
+          _messages.Chat(caller, loc["command.savespawns.no_map_config"].Colored());
+          return;
+        }
+        if (_mapConfig.Save())
+        {
+          _spawnManager.SetSpawns(_mapConfig.Spawns);
+          _messages.Chat(caller, loc["command.savespawns.saved", _mapConfig.Spawns.Count, _mapConfig.LoadedMapName].Colored());
+        }
+        else
+        {
+          _messages.Chat(caller, loc["command.savespawns.failed"].Colored());
+        }
+      });
+      return;
+    }
+
     if (_mapConfig.Save())
     {
       _spawnManager.SetSpawns(_mapConfig.Spawns);
@@ -722,6 +774,25 @@ public sealed class CommandHandlers
       return;
     }
 
+    var core = _core;
+    if (context.IsSentByPlayer && context.Sender is not null && core is not null)
+    {
+      var caller = context.Sender;
+      core.Scheduler.NextTick(() =>
+      {
+        if (!caller.IsValid) return;
+        var loc = core.Translation.GetPlayerLocalizer(caller);
+        if (!_mapConfig.Load(mapName))
+        {
+          _messages.Chat(caller, loc["command.loadcfg.failed", mapName].Colored());
+          return;
+        }
+        _spawnManager.SetSpawns(_mapConfig.Spawns);
+        _messages.Chat(caller, loc["command.loadcfg.loaded", mapName, _mapConfig.Spawns.Count].Colored());
+      });
+      return;
+    }
+
     var ok = _mapConfig.Load(mapName);
     if (!ok)
     {
@@ -792,36 +863,7 @@ public sealed class CommandHandlers
       return;
     }
 
-    OpenGunsMenu(core, context.Sender);
-  }
-
-  private void OpenGunsMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player)
-  {
-    var weapons = _config.Config.Weapons;
-
-    var hasPistols = weapons.Pistols.All.Count > 0 || weapons.Pistols.T.Count > 0 || weapons.Pistols.Ct.Count > 0;
-    var hasHalfBuy = weapons.HalfBuy.All.Count > 0 || weapons.HalfBuy.T.Count > 0 || weapons.HalfBuy.Ct.Count > 0;
-    var hasFullBuy = weapons.FullBuy.All.Count > 0 || weapons.FullBuy.T.Count > 0 || weapons.FullBuy.Ct.Count > 0;
-
-    var builder = core.Menu.CreateMenu("retakes.guns")
-      .WithTitle("Weapon Preferences");
-
-    if (hasFullBuy)
-    {
-      builder.Add(new SubmenuComponent("FullBuy", session => BuildRoundPackMenu(core, session.Player, RoundType.FullBuy, session.Menu)));
-    }
-
-    if (hasHalfBuy)
-    {
-      builder.Add(new SubmenuComponent("HalfBuy", session => BuildRoundPackMenu(core, session.Player, RoundType.HalfBuy, session.Menu)));
-    }
-
-    if (hasPistols)
-    {
-      builder.Add(new SubmenuComponent("Pistols", session => BuildPistolMenu(core, session.Player, session.Menu)));
-    }
-
-    builder.Build().Open(player);
+    _menuService.OpenGunsMenu(context.Sender);
   }
 
   private void Retake(ICommandContext context)
@@ -839,7 +881,25 @@ public sealed class CommandHandlers
       return;
     }
 
-    OpenRetakeMenu(core, context.Sender);
+    _menuService.OpenRetakeMenu(context.Sender);
+  }
+
+  private void RetakeAdmin(ICommandContext context)
+  {
+    var core = _core;
+    if (core is null)
+    {
+      context.Reply(Tr(context, "error.plugin_not_ready"));
+      return;
+    }
+
+    if (!context.IsSentByPlayer || context.Sender is null)
+    {
+      context.Reply(Tr(context, "error.must_be_player"));
+      return;
+    }
+
+    _menuService.OpenAdminMenu(context.Sender);
   }
 
   private void Spawns(ICommandContext context)
@@ -860,538 +920,13 @@ public sealed class CommandHandlers
     context.Reply(enabled ? Tr(context, "command.spawns.enabled") : Tr(context, "command.spawns.disabled"));
   }
 
-  private void OpenRetakeMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player)
-  {
-    var builder = core.Menu.CreateMenu("retakes.menu")
-      .WithTitle("Retake");
-
-    if (_config.Config.Preferences.SpawnMenuEnabled)
-    {
-      var spawnMenuEnabled = _prefs.WantsSpawnMenu(player.SteamID);
-      var spawnMenuText = spawnMenuEnabled ? "Spawn Menu: ON" : "Spawn Menu: OFF";
-      builder.Add(new ButtonComponent(spawnMenuText, ctx =>
-      {
-        _prefs.ToggleSpawnMenu(ctx.Player.SteamID);
-        OpenRetakeMenu(core, ctx.Player);
-        return ValueTask.CompletedTask;
-      }));
-    }
-
-    var awpEnabled = _prefs.WantsAwp(player.SteamID);
-    var awpAuthorised = _allocation.IsAuthorisedForAwp(player.SteamID);
-    var awpToggleText = !awpAuthorised
-      ? "Play with AWP: no access"
-      : awpEnabled ? "Play with AWP: ON" : "Play with AWP: OFF";
-    builder.Add(new ButtonComponent(awpToggleText, ctx =>
-    {
-      // Same rule as the !awp command: switching off is always allowed, switching
-      // on is refused with an explanation when the access gate excludes the player.
-      if (!_prefs.WantsAwp(ctx.Player.SteamID) && !_allocation.IsAuthorisedForAwp(ctx.Player.SteamID))
-      {
-        var loc = core.Translation.GetPlayerLocalizer(ctx.Player);
-        _messages.Chat(ctx.Player, loc["command.awp.no_access"]);
-      }
-      else
-      {
-        _prefs.ToggleAwp(ctx.Player.SteamID);
-      }
-
-      OpenRetakeMenu(core, ctx.Player);
-      return ValueTask.CompletedTask;
-    }));
-
-    var ssgEnabled = _prefs.WantsSsg08(player.SteamID);
-    var ssgToggleText = ssgEnabled ? "Play with SSG08: ON" : "Play with SSG08: OFF";
-    builder.Add(new ButtonComponent(ssgToggleText, ctx =>
-    {
-      _prefs.ToggleSsg08(ctx.Player.SteamID);
-      OpenRetakeMenu(core, ctx.Player);
-      return ValueTask.CompletedTask;
-    }));
-
-    var ssgHalfEnabled = _prefs.WantsSsg08HalfBuy(player.SteamID);
-    var ssgHalfToggleText = ssgHalfEnabled ? "Play with SSG08 on half-buy: ON" : "Play with SSG08 on half-buy: OFF";
-    builder.Add(new ButtonComponent(ssgHalfToggleText, ctx =>
-    {
-      _prefs.ToggleSsg08HalfBuy(ctx.Player.SteamID);
-      OpenRetakeMenu(core, ctx.Player);
-      return ValueTask.CompletedTask;
-    }));
-
-    var requiredFlag = (_config.Config.Allocation.AwpPriorityFlag ?? string.Empty).Trim();
-    var pct = Math.Clamp(_config.Config.Allocation.AwpPriorityPct, 0, 100);
-    if (!string.IsNullOrWhiteSpace(requiredFlag) && pct > 0)
-    {
-      var hasPerm = false;
-      try
-      {
-        hasPerm = core.Permission.PlayerHasPermission(player.SteamID, requiredFlag);
-      }
-      catch
-      {
-        hasPerm = false;
-      }
-
-      if (hasPerm)
-      {
-        var prioEnabled = _prefs.WantsAwpPriority(player.SteamID);
-        var prioText = prioEnabled ? $"AWP priority ({pct}%): ON" : $"AWP priority ({pct}%): OFF";
-        builder.Add(new ButtonComponent(prioText, ctx =>
-        {
-          _prefs.ToggleAwpPriority(ctx.Player.SteamID);
-          OpenRetakeMenu(core, ctx.Player);
-          return ValueTask.CompletedTask;
-        }));
-      }
-    }
-
-    builder.Build().Open(player);
-  }
-
-  private IMenu BuildSpawnSelectionMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player)
-  {
-    return core.Menu.CreateMenu("retakes.spawns.select")
-      .WithTitle("Spawn selection")
-      .Add(new SubmenuComponent("T spawns", session => BuildSpawnTeamMenu(core, session.Player, isCt: false, session.Menu)))
-      .Add(new SubmenuComponent("CT spawns", session => BuildSpawnTeamMenu(core, session.Player, isCt: true, session.Menu)))
-      .Build();
-  }
-
-  private IMenu BuildSpawnTeamMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player, bool isCt, IMenu? parent = null)
-  {
-    var teamName = isCt ? "CT" : "T";
-    var builder = core.Menu.CreateMenu("retakes.spawns.team")
-      .WithTitle($"{teamName} spawn selection");
-
-    if (parent is not null)
-    {
-      builder.WithParent(parent);
-    }
-
-    return builder
-      .Add(new SubmenuComponent("Bombsite A", session => BuildSpawnListMenu(core, session.Player, isCt, Bombsite.A, session.Menu)))
-      .Add(new SubmenuComponent("Bombsite B", session => BuildSpawnListMenu(core, session.Player, isCt, Bombsite.B, session.Menu)))
-      .Build();
-  }
-
-  private IMenu BuildSpawnListMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player, bool isCt, Bombsite bombsite, IMenu? parent = null)
-  {
-    var team = isCt ? Team.CT : Team.T;
-    var spawns = _mapConfig.Spawns
-      .Where(s => s.Team == team && s.Bombsite == bombsite)
-      .OrderBy(s => s.Id)
-      .ToList();
-
-    var selected = _prefs.GetPreferredSpawn(player.SteamID, isCt, bombsite);
-    var selectedText = selected.HasValue ? selected.Value.ToString() : "Random";
-
-    var builder = core.Menu.CreateMenu("retakes.spawns.list")
-      .WithTitle($"{team} {bombsite} (Selected: {selectedText})");
-
-    if (parent is not null)
-    {
-      builder.WithParent(parent);
-    }
-
-    foreach (var s in spawns)
-    {
-      var label = string.IsNullOrWhiteSpace(s.Name) ? $"#{s.Id}" : $"#{s.Id} - {s.Name}";
-      builder.Add(new ButtonComponent(label, ctx =>
-      {
-        _prefs.SetPreferredSpawn(ctx.Player.SteamID, isCt, bombsite, s.Id);
-        BuildSpawnListMenu(core, ctx.Player, isCt, bombsite, parent).Open(ctx.Player);
-        return ValueTask.CompletedTask;
-      }));
-    }
-
-    builder.Add(new ButtonComponent("Clear (random)", ctx =>
-    {
-      _prefs.SetPreferredSpawn(ctx.Player.SteamID, isCt, bombsite, null);
-      BuildSpawnListMenu(core, ctx.Player, isCt, bombsite, parent).Open(ctx.Player);
-      return ValueTask.CompletedTask;
-    }));
-
-    return builder.Build();
-  }
-
-  private IMenu BuildPistolMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player, IMenu? parent = null)
-  {
-    var isCt = (Team)player.Controller.TeamNum == Team.CT;
-    var selected = _prefs.GetPistolPrimary(player.SteamID, isCt);
-    var defaultWeapon = ResolveDefaultWeapon(RoundType.Pistol, isCt, isPrimary: true);
-    var selectedText = SelectedOrFallback(selected, defaultWeapon);
-
-    var builder = core.Menu.CreateMenu("retakes.guns.pistols")
-      .WithTitle($"Pistols: Primary {selectedText}");
-
-    if (parent is not null)
-    {
-      builder.WithParent(parent);
-    }
-
-    foreach (var w in _config.Config.Weapons.GetPistols(isCt))
-    {
-      builder.Add(new ButtonComponent(WeaponDisplayName(w), async ctx =>
-      {
-        var ct = (Team)ctx.Player.Controller.TeamNum == Team.CT;
-        _prefs.SetPistolPrimary(ctx.Player.SteamID, ct, w);
-        if (_allocation.InstantSwapEnabled && _allocation.CurrentRoundType == RoundType.Pistol)
-          await ReplaceWeaponInSlotAsync(ctx.Player, w, isPistolSlot: true);
-        BuildPistolMenu(core, ctx.Player, parent).Open(ctx.Player);
-      }));
-    }
-
-    builder.Add(new ButtonComponent(DefaultLabel(defaultWeapon), ctx =>
-    {
-      var ct = (Team)ctx.Player.Controller.TeamNum == Team.CT;
-      _prefs.SetPistolPrimary(ctx.Player.SteamID, ct, null);
-      BuildPistolMenu(core, ctx.Player, parent).Open(ctx.Player);
-      return ValueTask.CompletedTask;
-    }));
-
-    return builder.Build();
-  }
-
-  private IMenu BuildRoundPackMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player, RoundType roundType, IMenu? parent = null)
-  {
-    var isCt = (Team)player.Controller.TeamNum == Team.CT;
-    var pack = roundType == RoundType.FullBuy
-      ? _prefs.GetFullBuyPack(player.SteamID, isCt)
-      : _prefs.GetHalfBuyPack(player.SteamID, isCt);
-
-    var defaultPrimary = ResolveDefaultWeapon(roundType, isCt, isPrimary: true);
-    var defaultSecondary = ResolveDefaultWeapon(roundType, isCt, isPrimary: false);
-    var primaryText = SelectedOrFallback(pack.Primary, defaultPrimary);
-    var secondaryText = SelectedOrFallback(pack.Secondary, defaultSecondary);
-
-    var builder = core.Menu.CreateMenu("retakes.guns.pack")
-      .WithTitle(PackTitle(roundType, pack.Primary, pack.Secondary, defaultPrimary, defaultSecondary));
-
-    if (parent is not null)
-    {
-      builder.WithParent(parent);
-    }
-
-    return builder
-      .Add(new SubmenuComponent($"Primary: {primaryText}", session => BuildPackSlotMenu(core, session.Player, roundType, isPrimary: true, session.Menu)))
-      .Add(new SubmenuComponent($"Secondary: {secondaryText}", session => BuildPackSlotMenu(core, session.Player, roundType, isPrimary: false, session.Menu)))
-      .Build();
-  }
-
-  private IMenu BuildPackSlotMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player, RoundType roundType, bool isPrimary, IMenu? parent = null)
-  {
-    var isCt = (Team)player.Controller.TeamNum == Team.CT;
-    var title = isPrimary ? "Primary" : "Secondary";
-
-    var list = GetAllowedWeaponsForMenu(roundType, isCt, isPrimary);
-
-    var builder = core.Menu.CreateMenu("retakes.guns.slot")
-      .WithTitle($"{roundType} {title}");
-
-    if (parent is not null)
-    {
-      builder.WithParent(parent);
-    }
-
-    foreach (var w in list)
-    {
-      builder.Add(new ButtonComponent(WeaponDisplayName(w), async ctx =>
-      {
-        var ct = (Team)ctx.Player.Controller.TeamNum == Team.CT;
-        if (roundType == RoundType.FullBuy)
-        {
-          if (isPrimary) _prefs.SetFullBuyPrimary(ctx.Player.SteamID, ct, w);
-          else _prefs.SetFullBuySecondary(ctx.Player.SteamID, ct, w);
-        }
-        else
-        {
-          if (isPrimary) _prefs.SetHalfBuyPrimary(ctx.Player.SteamID, ct, w);
-          else _prefs.SetHalfBuySecondary(ctx.Player.SteamID, ct, w);
-        }
-
-        if (_allocation.InstantSwapEnabled && _allocation.CurrentRoundType == roundType)
-          await ReplaceWeaponInSlotAsync(ctx.Player, w, isPistolSlot: !isPrimary);
-
-        BuildRoundPackMenu(core, ctx.Player, roundType, parent?.Parent).Open(ctx.Player);
-      }));
-    }
-
-    var defaultWeapon = ResolveDefaultWeapon(roundType, isCt, isPrimary);
-    builder.Add(new ButtonComponent(DefaultLabel(defaultWeapon), ctx =>
-    {
-      var ct = (Team)ctx.Player.Controller.TeamNum == Team.CT;
-      if (roundType == RoundType.FullBuy)
-      {
-        if (isPrimary) _prefs.SetFullBuyPrimary(ctx.Player.SteamID, ct, null);
-        else _prefs.SetFullBuySecondary(ctx.Player.SteamID, ct, null);
-      }
-      else
-      {
-        if (isPrimary) _prefs.SetHalfBuyPrimary(ctx.Player.SteamID, ct, null);
-        else _prefs.SetHalfBuySecondary(ctx.Player.SteamID, ct, null);
-      }
-
-      BuildRoundPackMenu(core, ctx.Player, roundType, parent?.Parent).Open(ctx.Player);
-      return ValueTask.CompletedTask;
-    }));
-
-    return builder.Build();
-  }
-
-  private string? ResolveDefaultWeapon(RoundType roundType, bool isCt, bool isPrimary)
-  {
-    var team = isCt ? Team.CT : Team.T;
-    var defaults = roundType switch
-    {
-      RoundType.Pistol => _config.Config.Weapons.Defaults.Pistol,
-      RoundType.HalfBuy => _config.Config.Weapons.Defaults.HalfBuy,
-      RoundType.FullBuy => _config.Config.Weapons.Defaults.FullBuy,
-      _ => null,
-    };
-
-    if (defaults is null)
-    {
-      return null;
-    }
-
-    var selection = isPrimary ? defaults.Primary : defaults.Secondary;
-    return ResolveDefaultWeaponSelection(selection, team);
-  }
-
-  private static string? ResolveDefaultWeaponSelection(DefaultWeaponSelectionConfig selection, Team team)
-  {
-    if (team == Team.CT && !string.IsNullOrWhiteSpace(selection.Ct))
-      return selection.Ct;
-
-    if (team == Team.T && !string.IsNullOrWhiteSpace(selection.T))
-      return selection.T;
-
-    return null;
-  }
-
-  private List<string> GetAllowedWeaponsForMenu(RoundType roundType, bool isCt, bool isPrimary)
-  {
-    // Secondary always uses shared pistols list
-    if (!isPrimary)
-    {
-      return _config.Config.Weapons.GetPistols(isCt)
-        .Distinct(StringComparer.OrdinalIgnoreCase)
-        .OrderBy(w => w, StringComparer.OrdinalIgnoreCase)
-        .ToList();
-    }
-
-    if (roundType == RoundType.Pistol)
-    {
-      return _config.Config.Weapons.GetPistols(isCt)
-        .Distinct(StringComparer.OrdinalIgnoreCase)
-        .OrderBy(w => w, StringComparer.OrdinalIgnoreCase)
-        .ToList();
-    }
-
-    // Primary weapons per round type
-    RoundWeaponsConfig? roundCfg = roundType switch
-    {
-      RoundType.FullBuy => _config.Config.Weapons.FullBuy,
-      RoundType.HalfBuy => _config.Config.Weapons.HalfBuy,
-      _ => null,
-    };
-
-    if (roundCfg is null) return new List<string>();
-
-    var result = new HashSet<string>(roundCfg.All, StringComparer.OrdinalIgnoreCase);
-    var teamList = isCt ? roundCfg.Ct : roundCfg.T;
-    foreach (var w in teamList)
-    {
-      result.Add(w);
-    }
-
-    return result.OrderBy(w => w, StringComparer.OrdinalIgnoreCase).ToList();
-  }
-
-  private static readonly Dictionary<string, string> WeaponNameOverrides = new(StringComparer.OrdinalIgnoreCase)
-  {
-    ["weapon_ak47"] = "AK-47",
-    ["weapon_m4a1"] = "M4A4",
-    ["weapon_m4a1_silencer"] = "M4A1-S",
-    ["weapon_awp"] = "AWP",
-    ["weapon_ssg08"] = "SSG 08",
-    ["weapon_aug"] = "AUG",
-    ["weapon_sg556"] = "SG 553",
-    ["weapon_famas"] = "FAMAS",
-    ["weapon_galilar"] = "Galil AR",
-    ["weapon_mac10"] = "MAC-10",
-    ["weapon_mp9"] = "MP9",
-    ["weapon_mp7"] = "MP7",
-    ["weapon_mp5sd"] = "MP5-SD",
-    ["weapon_ump45"] = "UMP-45",
-    ["weapon_p90"] = "P90",
-    ["weapon_bizon"] = "PP-Bizon",
-    ["weapon_xm1014"] = "XM1014",
-    ["weapon_nova"] = "Nova",
-    ["weapon_sawedoff"] = "Sawed-Off",
-    ["weapon_mag7"] = "MAG-7",
-    ["weapon_negev"] = "Negev",
-    ["weapon_m249"] = "M249",
-    ["weapon_glock"] = "Glock-18",
-    ["weapon_hkp2000"] = "P2000",
-    ["weapon_usp_silencer"] = "USP-S",
-    ["weapon_p250"] = "P250",
-    ["weapon_fiveseven"] = "Five-SeveN",
-    ["weapon_tec9"] = "Tec-9",
-    ["weapon_cz75a"] = "CZ75-Auto",
-    ["weapon_deagle"] = "Desert Eagle",
-    ["weapon_revolver"] = "R8 Revolver",
-    ["weapon_elite"] = "Dual Berettas",
-  };
-
-  private static string SelectedOrFallback(string? weapon, string? defaultWeapon)
-  {
-    if (string.IsNullOrWhiteSpace(weapon))
-      return string.IsNullOrWhiteSpace(defaultWeapon) ? "(random)" : WeaponDisplayName(defaultWeapon);
-
-    return WeaponDisplayName(weapon);
-  }
-
-  private static string PackTitle(RoundType roundType, string? primary, string? secondary, string? defaultPrimary, string? defaultSecondary)
-  {
-    if (string.IsNullOrWhiteSpace(primary) && string.IsNullOrWhiteSpace(secondary))
-    {
-      if (string.IsNullOrWhiteSpace(defaultPrimary) && string.IsNullOrWhiteSpace(defaultSecondary))
-        return $"{roundType}: (random)";
-
-      return $"{roundType}: {SelectedOrFallback(null, defaultPrimary)} + {SelectedOrFallback(null, defaultSecondary)}";
-    }
-
-    return $"{roundType}: {SelectedOrFallback(primary, defaultPrimary)} + {SelectedOrFallback(secondary, defaultSecondary)}";
-  }
-
-  private static string DefaultLabel(string? defaultWeapon)
-  {
-    return string.IsNullOrWhiteSpace(defaultWeapon)
-      ? "Default (random)"
-      : $"Default ({WeaponDisplayName(defaultWeapon)})";
-  }
-
-  private static string WeaponDisplayName(string weapon)
-  {
-    if (WeaponNameOverrides.TryGetValue(weapon, out var known)) return known;
-
-    var s = weapon;
-    if (s.StartsWith("weapon_", StringComparison.OrdinalIgnoreCase)) s = s[7..];
-    s = s.Replace('_', ' ');
-
-    // Best-effort title casing while keeping digits. e.g. "scar20" -> "Scar20".
-    // Known weird cases should be added to WeaponNameOverrides.
-    return string.Join(' ', s.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-      .Select(part => part.Length == 0 ? part : char.ToUpperInvariant(part[0]) + part[1..]));
-  }
-
-  /// <summary>
-  /// Resolves user input to a weapon_ entity name.
-  /// Accepts: weapon_ak47, ak47, AK-47, m4a1-s, M4A1-S, usp, deagle, etc.
-  /// </summary>
-  private string ResolveWeaponName(string input)
-  {
-    // Already a weapon_ name — use as-is
-    if (input.StartsWith("weapon_", StringComparison.OrdinalIgnoreCase))
-      return input;
-
-    // Custom aliases from resources/guns.jsonc
-    if (_weaponAliasConfig.TryResolve(input, out var customAlias))
-      return customAlias;
-
-    // Check common player aliases first
-    if (WeaponAliases.TryGetValue(input, out var alias))
-      return alias;
-
-    // Try reverse lookup: match input against display names (e.g. "M4A1-S" → "weapon_m4a1_silencer")
-    foreach (var kvp in WeaponNameOverrides)
-    {
-      if (kvp.Value.Equals(input, StringComparison.OrdinalIgnoreCase))
-        return kvp.Key;
-    }
-
-    // Try matching display name with spaces/hyphens removed (e.g. "m4a1s" matches "M4A1-S")
-    var normalized = input.Replace("-", "").Replace(" ", "");
-    if (_weaponAliasConfig.TryResolve(normalized, out var normalizedCustomAlias))
-      return normalizedCustomAlias;
-
-    if (WeaponAliases.TryGetValue(normalized, out var normalizedAlias))
-      return normalizedAlias;
-
-    foreach (var kvp in WeaponNameOverrides)
-    {
-      var normalizedDisplay = kvp.Value.Replace("-", "").Replace(" ", "");
-      if (normalizedDisplay.Equals(normalized, StringComparison.OrdinalIgnoreCase))
-        return kvp.Key;
-    }
-
-    // Fallback: prepend weapon_ prefix
-    return $"weapon_{input}";
-  }
-
-  private static readonly Dictionary<string, string> WeaponAliases = new(StringComparer.OrdinalIgnoreCase)
-  {
-    // M4 variants
-    ["m4"] = "weapon_m4a1",
-    ["m4a4"] = "weapon_m4a1",
-    ["m4a1"] = "weapon_m4a1_silencer",
-    ["m4a1s"] = "weapon_m4a1_silencer",
-    ["m4a1_s"] = "weapon_m4a1_silencer",
-    ["m4s"] = "weapon_m4a1_silencer",
-    // USP
-    ["usp"] = "weapon_usp_silencer",
-    ["usps"] = "weapon_usp_silencer",
-    ["usp_s"] = "weapon_usp_silencer",
-    // Common shorthands
-    ["deag"] = "weapon_deagle",
-    ["deagle"] = "weapon_deagle",
-    ["ak"] = "weapon_ak47",
-    ["glock"] = "weapon_glock",
-    ["awp"] = "weapon_awp",
-    ["sniper"] = "weapon_awp",
-    ["scout"] = "weapon_ssg08",
-    ["ssg"] = "weapon_ssg08",
-    ["ssg08"] = "weapon_ssg08",
-    ["galil"] = "weapon_galilar",
-    ["famas"] = "weapon_famas",
-    ["aug"] = "weapon_aug",
-    ["sg553"] = "weapon_sg556",
-    ["krieg"] = "weapon_sg556",
-    ["mac10"] = "weapon_mac10",
-    ["mp7"] = "weapon_mp7",
-    ["mp9"] = "weapon_mp9",
-    ["mp5"] = "weapon_mp5sd",
-    ["ump"] = "weapon_ump45",
-    ["p90"] = "weapon_p90",
-    ["bizon"] = "weapon_bizon",
-    ["p250"] = "weapon_p250",
-    ["cz"] = "weapon_cz75a",
-    ["cz75"] = "weapon_cz75a",
-    ["tec9"] = "weapon_tec9",
-    ["fiveseven"] = "weapon_fiveseven",
-    ["57"] = "weapon_fiveseven",
-    ["revolver"] = "weapon_revolver",
-    ["r8"] = "weapon_revolver",
-    ["dualies"] = "weapon_elite",
-    ["elite"] = "weapon_elite",
-    ["nova"] = "weapon_nova",
-    ["xm"] = "weapon_xm1014",
-    ["mag7"] = "weapon_mag7",
-    ["negev"] = "weapon_negev",
-    ["m249"] = "weapon_m249",
-    ["p2000"] = "weapon_hkp2000",
-  };
-
-  private void SelectGunByAlias(ICommandContext context, string alias)
+  private void SelectGunByResolvedWeapon(ICommandContext context, string weaponName)
   {
     if (!context.IsSentByPlayer || context.Sender is null)
     {
       context.Reply(Tr(context, "error.must_be_player"));
       return;
     }
-
-    var weaponName = ResolveWeaponName(alias);
 
     // Preference-toggle aliases (!awp / !sniper / !scout / !ssg / !ssg08) always
     // set the persistent preference, regardless of whether a round is in progress
@@ -1425,9 +960,9 @@ public sealed class CommandHandlers
     }
 
     var input = context.Args[0].Trim();
-    var weaponName = ResolveWeaponName(input);
+    var weaponName = _weaponCatalog.ResolveWeaponName(input);
 
-    // See note in SelectGunByAlias: `!gun awp` / `!gun scout` etc. also route
+    // See note in SelectGunByResolvedWeapon: `!gun awp` / `!gun scout` etc. also route
     // to the preference toggle before any round-scoped allowed-primaries check.
     if (TryHandlePreferenceAlias(context, weaponName)) return;
 
@@ -1493,30 +1028,31 @@ public sealed class CommandHandlers
     if (TryHandlePreferenceAlias(context, weaponName)) return;
 
     var isCt = (Team)player.Controller.TeamNum == Team.CT;
-    var weapons = _config.Config.Weapons;
-    var pistols = weapons.GetPistols(isCt);
 
-    // Check if weapon is a pistol
-    var isPistol = pistols.Any(p => p.Equals(weaponName, StringComparison.OrdinalIgnoreCase));
+    var isPistol = _weaponCatalog.TryGetCanonicalWeapon(roundType, isCt, isPrimary: false, weaponName, out var pistolCanonical);
+    var primaryCanonical = string.Empty;
+    var isPrimary = roundType == RoundType.Pistol
+      ? isPistol
+      : _weaponCatalog.TryGetCanonicalWeapon(roundType, isCt, isPrimary: true, weaponName, out primaryCanonical);
 
-    // Get allowed primaries for current round type
-    var allowedPrimaries = GetAllowedWeaponsForMenu(roundType, isCt, isPrimary: true);
-    var isPrimary = allowedPrimaries.Any(p => p.Equals(weaponName, StringComparison.OrdinalIgnoreCase));
-
-    // Resolve canonical weapon name from the config lists
     string? canonicalName = null;
-    if (isPistol)
-      canonicalName = pistols.FirstOrDefault(p => p.Equals(weaponName, StringComparison.OrdinalIgnoreCase));
-    if (isPrimary)
-      canonicalName = allowedPrimaries.FirstOrDefault(p => p.Equals(weaponName, StringComparison.OrdinalIgnoreCase));
+    if (isPrimary && !isPistol) canonicalName = primaryCanonical;
+    else if (isPistol) canonicalName = pistolCanonical;
+
+    var roundLabel = Tr(context, roundType switch
+    {
+      RoundType.Pistol => "round.type.pistol",
+      RoundType.HalfBuy => "round.type.half_buy",
+      _ => "round.type.full_buy"
+    });
 
     if (canonicalName is null)
     {
-      context.Reply(Tr(context, "command.gun.not_allowed", WeaponDisplayName(weaponName), roundType));
+      context.Reply(Tr(context, "command.gun.not_allowed", WeaponCatalogHelper.WeaponDisplayName(weaponName), roundLabel));
       return;
     }
 
-    var displayName = WeaponDisplayName(canonicalName);
+    var displayName = WeaponCatalogHelper.WeaponDisplayName(canonicalName);
     var steamId = player.SteamID;
 
     switch (roundType)
@@ -1524,7 +1060,7 @@ public sealed class CommandHandlers
       case RoundType.Pistol:
         if (!isPistol)
         {
-          context.Reply(Tr(context, "command.gun.not_allowed", displayName, roundType));
+          context.Reply(Tr(context, "command.gun.not_allowed", displayName, roundLabel));
           return;
         }
         if (IsAlreadyPreferred(_prefs.GetPistolPrimary(steamId, isCt), canonicalName))
@@ -1534,13 +1070,12 @@ public sealed class CommandHandlers
         }
         _prefs.SetPistolPrimary(steamId, isCt, canonicalName);
         if (_allocation.InstantSwapEnabled)
-          ReplaceWeaponInSlot(player, canonicalName, isPistolSlot: true);
-        context.Reply(Tr(context, "command.gun.set", displayName, "Pistol"));
+          ScheduleWeaponSwap(player, canonicalName, isPistolSlot: true);
+        context.Reply(Tr(context, "command.gun.set", displayName, roundLabel));
         break;
 
       case RoundType.HalfBuy:
       case RoundType.FullBuy:
-        var roundLabel = roundType == RoundType.HalfBuy ? "HalfBuy" : "FullBuy";
         if (isPrimary && !isPistol)
         {
           var currentPrimary = roundType == RoundType.HalfBuy
@@ -1556,7 +1091,7 @@ public sealed class CommandHandlers
           else
             _prefs.SetFullBuyPrimary(steamId, isCt, canonicalName);
           if (_allocation.InstantSwapEnabled)
-            ReplaceWeaponInSlot(player, canonicalName, isPistolSlot: false);
+            ScheduleWeaponSwap(player, canonicalName, isPistolSlot: false);
           context.Reply(Tr(context, "command.gun.set_primary", displayName, roundLabel));
         }
         else if (isPistol)
@@ -1574,15 +1109,31 @@ public sealed class CommandHandlers
           else
             _prefs.SetFullBuySecondary(steamId, isCt, canonicalName);
           if (_allocation.InstantSwapEnabled)
-            ReplaceWeaponInSlot(player, canonicalName, isPistolSlot: true);
+            ScheduleWeaponSwap(player, canonicalName, isPistolSlot: true);
           context.Reply(Tr(context, "command.gun.set_secondary", displayName, roundLabel));
         }
         else
         {
-          context.Reply(Tr(context, "command.gun.not_allowed", displayName, roundType));
+          context.Reply(Tr(context, "command.gun.not_allowed", displayName, roundLabel));
         }
         break;
     }
+  }
+
+  private void ScheduleWeaponSwap(IPlayer player, string canonicalWeapon, bool isPistolSlot)
+  {
+    var core = _core;
+    if (core is null)
+    {
+      WeaponCatalogHelper.ReplaceWeaponInSlot(player, canonicalWeapon, isPistolSlot);
+      return;
+    }
+
+    core.Scheduler.NextTick(() =>
+    {
+      if (!player.IsValid) return;
+      WeaponCatalogHelper.ReplaceWeaponInSlot(player, canonicalWeapon, isPistolSlot);
+    });
   }
 
   private static bool IsAlreadyPreferred(string? current, string desired)
@@ -1590,35 +1141,7 @@ public sealed class CommandHandlers
     return !string.IsNullOrWhiteSpace(current) && current.Equals(desired, StringComparison.OrdinalIgnoreCase);
   }
 
-  private static void ReplaceWeaponInSlot(IPlayer player, string weaponName, bool isPistolSlot)
-  {
-    var pawn = player.PlayerPawn;
-    if (pawn is null) return;
-
-    var weaponServices = pawn.WeaponServices;
-    var itemServices = pawn.ItemServices;
-    if (weaponServices is null || itemServices is null) return;
-
-    var slot = isPistolSlot ? gear_slot_t.GEAR_SLOT_PISTOL : gear_slot_t.GEAR_SLOT_RIFLE;
-    weaponServices.RemoveWeaponBySlot(slot);
-    itemServices.GiveItem(weaponName);
-  }
-
-  private static async Task ReplaceWeaponInSlotAsync(IPlayer player, string weaponName, bool isPistolSlot)
-  {
-    var pawn = player.PlayerPawn;
-    if (pawn is null) return;
-
-    var weaponServices = pawn.WeaponServices;
-    var itemServices = pawn.ItemServices;
-    if (weaponServices is null || itemServices is null) return;
-
-    var slot = isPistolSlot ? gear_slot_t.GEAR_SLOT_PISTOL : gear_slot_t.GEAR_SLOT_RIFLE;
-    await weaponServices.RemoveWeaponBySlotAsync(slot);
-    await itemServices.GiveItemAsync(weaponName);
-  }
-
-  private void ReloadCfg(ICommandContext context)
+  private bool ExecuteReloadConfig()
   {
     var core = _core;
     try
@@ -1631,12 +1154,35 @@ public sealed class CommandHandlers
       if (core is not null)
         RegisterAliasCommands(core);
       _config.ApplyToConvars(restartGame: true);
-      context.Reply(Tr(context, "command.reloadcfg.success"));
+      return true;
     }
     catch
     {
-      context.Reply(Tr(context, "command.reloadcfg.failed"));
+      return false;
     }
+  }
+
+  private void ReloadCfgFromMenu(IPlayer caller)
+  {
+    var core = _core;
+    if (core is null || caller is null || !caller.IsValid) return;
+    var loc = core.Translation.GetPlayerLocalizer(caller);
+    var ok = ExecuteReloadConfig();
+    _messages.Chat(caller, (ok ? loc["command.reloadcfg.success"] : loc["command.reloadcfg.failed"]).Colored());
+  }
+
+  private void ReloadCfg(ICommandContext context)
+  {
+    var core = _core;
+    if (context.IsSentByPlayer && context.Sender is not null && core is not null)
+    {
+      var caller = context.Sender;
+      core.Scheduler.NextTick(() => ReloadCfgFromMenu(caller));
+      return;
+    }
+
+    var ok = ExecuteReloadConfig();
+    context.Reply(Tr(context, ok ? "command.reloadcfg.success" : "command.reloadcfg.failed"));
   }
 
   private void DebugQueues(ICommandContext context)
