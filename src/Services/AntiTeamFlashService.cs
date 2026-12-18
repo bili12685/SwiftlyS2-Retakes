@@ -50,22 +50,32 @@ public sealed class AntiTeamFlashService : IAntiTeamFlashService
     if (victim is null || !victim.IsValid) return HookResult.Continue;
     if (victim.Controller is null || !victim.Controller.PawnIsAlive) return HookResult.Continue;
 
-    var attackerId = @event.Attacker;
-    
-    IPlayer? attacker = null;
-    
-    if (attackerId > 0)
+    var attacker = @event.AttackerPlayer;
+    if ((attacker is null || !attacker.IsValid) && @event.Attacker > 0)
     {
-      // Note: for game events, attacker is typically a userid (not a slot). Some APIs also surface slot/playerid.
-      // Matching both makes this reliable.
-      attacker = _core.PlayerManager.GetAllPlayers()
-        .FirstOrDefault(p => p is not null && p.IsValid && (p.PlayerID == attackerId || p.Slot == attackerId));
+      attacker = _core.PlayerManager.GetPlayer(@event.Attacker);
     }
-    
+
     // If attacker is 0 or not found, it's likely a self-flash (CS2 bug where self-flash attacker is 0)
     if (attacker is null || !attacker.IsValid || attacker.Controller is null)
     {
       attacker = victim;
+    }
+
+    var victimTeam = (Team)victim.Controller.TeamNum;
+    var attackerTeam = (Team)attacker.Controller.TeamNum;
+
+    if (victimTeam != Team.T && victimTeam != Team.CT) return HookResult.Continue;
+    if (attackerTeam != Team.T && attackerTeam != Team.CT) return HookResult.Continue;
+
+    if (victimTeam != attackerTeam) return HookResult.Continue;
+
+    var isSelfFlash = attacker.SteamID == victim.SteamID;
+
+    // FlashOwner semantics: true = allow owner to be flashed, false = protect owner
+    if (isSelfFlash && _flashOwner.Value)
+    {
+      return HookResult.Continue;
     }
 
     var requiredFlag = (_accessFlag.Value ?? string.Empty).Trim();
@@ -83,22 +93,6 @@ public sealed class AntiTeamFlashService : IAntiTeamFlashService
         _logger.LogWarning(ex, "Retakes: anti team flash permission check failed");
         return HookResult.Continue;
       }
-    }
-
-    var victimTeam = (Team)victim.Controller.TeamNum;
-    var attackerTeam = (Team)attacker.Controller.TeamNum;
-
-    if (victimTeam != Team.T && victimTeam != Team.CT) return HookResult.Continue;
-    if (attackerTeam != Team.T && attackerTeam != Team.CT) return HookResult.Continue;
-
-    if (victimTeam != attackerTeam) return HookResult.Continue;
-
-    var isSelfFlash = attacker.SteamID == victim.SteamID;
-
-    // FlashOwner semantics: true = allow owner to be flashed, false = protect owner
-    if (isSelfFlash && _flashOwner.Value)
-    {
-      return HookResult.Continue;
     }
 
     var pawn = victim.PlayerPawn;

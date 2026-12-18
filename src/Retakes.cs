@@ -98,32 +98,9 @@ public partial class SwiftlyS2_Retakes : BasePlugin
             return;
         }
 
-        // Resolve services from DI container
+        // Resolve config first so a version mismatch unloads before constructing
+        // the remaining singletons or registering any ConVars / file I/O.
         _config = _serviceProvider.GetRequiredService<IRetakesConfigService>();
-        _weaponAliasConfig = _serviceProvider.GetRequiredService<IWeaponAliasConfigService>();
-        _mapConfig = _serviceProvider.GetRequiredService<IMapConfigService>();
-        _pawnLifecycle = _serviceProvider.GetRequiredService<IPawnLifecycleService>();
-        _state = _serviceProvider.GetRequiredService<IRetakesStateService>();
-        _prefs = _serviceProvider.GetRequiredService<IPlayerPreferencesService>();
-        _spawnManager = _serviceProvider.GetRequiredService<ISpawnManager>();
-        _spawnViz = _serviceProvider.GetRequiredService<ISpawnVisualizationService>();
-        _allocation = _serviceProvider.GetRequiredService<IAllocationService>();
-        _announcement = _serviceProvider.GetRequiredService<IAnnouncementService>();
-        _autoPlant = _serviceProvider.GetRequiredService<IAutoPlantService>();
-        _clutch = _serviceProvider.GetRequiredService<IClutchAnnounceService>();
-        _queue = _serviceProvider.GetRequiredService<IQueueService>();
-        _buyMenu = _serviceProvider.GetRequiredService<IBuyMenuService>();
-        _breaker = _serviceProvider.GetRequiredService<IBreakerService>();
-        _instantBomb = _serviceProvider.GetRequiredService<IInstantBombService>();
-        _antiTeamFlash = _serviceProvider.GetRequiredService<IAntiTeamFlashService>();
-        _damageReport = _serviceProvider.GetRequiredService<IDamageReportService>();
-        _smokeScenario = _serviceProvider.GetRequiredService<ISmokeScenarioService>();
-        _messages = _serviceProvider.GetRequiredService<IMessageService>();
-        _soloBot = _serviceProvider.GetRequiredService<ISoloBotService>();
-        _afkManager = _serviceProvider.GetRequiredService<IAfkManagerService>();
-        _gameMsgSuppression = _serviceProvider.GetRequiredService<IGameMessageSuppressionService>();
-
-        // Initialize services that need explicit initialization
         _config.LoadOrCreate();
 
         // Refuse to run against a config older than this build supports. Checked before
@@ -172,6 +149,30 @@ public partial class SwiftlyS2_Retakes : BasePlugin
 
             return;
         }
+
+        // Resolve remaining services from DI container
+        _weaponAliasConfig = _serviceProvider.GetRequiredService<IWeaponAliasConfigService>();
+        _mapConfig = _serviceProvider.GetRequiredService<IMapConfigService>();
+        _pawnLifecycle = _serviceProvider.GetRequiredService<IPawnLifecycleService>();
+        _state = _serviceProvider.GetRequiredService<IRetakesStateService>();
+        _prefs = _serviceProvider.GetRequiredService<IPlayerPreferencesService>();
+        _spawnManager = _serviceProvider.GetRequiredService<ISpawnManager>();
+        _spawnViz = _serviceProvider.GetRequiredService<ISpawnVisualizationService>();
+        _allocation = _serviceProvider.GetRequiredService<IAllocationService>();
+        _announcement = _serviceProvider.GetRequiredService<IAnnouncementService>();
+        _autoPlant = _serviceProvider.GetRequiredService<IAutoPlantService>();
+        _clutch = _serviceProvider.GetRequiredService<IClutchAnnounceService>();
+        _queue = _serviceProvider.GetRequiredService<IQueueService>();
+        _buyMenu = _serviceProvider.GetRequiredService<IBuyMenuService>();
+        _breaker = _serviceProvider.GetRequiredService<IBreakerService>();
+        _instantBomb = _serviceProvider.GetRequiredService<IInstantBombService>();
+        _antiTeamFlash = _serviceProvider.GetRequiredService<IAntiTeamFlashService>();
+        _damageReport = _serviceProvider.GetRequiredService<IDamageReportService>();
+        _smokeScenario = _serviceProvider.GetRequiredService<ISmokeScenarioService>();
+        _messages = _serviceProvider.GetRequiredService<IMessageService>();
+        _soloBot = _serviceProvider.GetRequiredService<ISoloBotService>();
+        _afkManager = _serviceProvider.GetRequiredService<IAfkManagerService>();
+        _gameMsgSuppression = _serviceProvider.GetRequiredService<IGameMessageSuppressionService>();
 
         _weaponAliasConfig.LoadOrCreate();
         _prefs.Initialize();

@@ -7,8 +7,33 @@ namespace SwiftlyS2_Retakes.Models;
 
 public sealed class Spawn
 {
-  public string Vector { get; set; } = string.Empty;
-  public string QAngle { get; set; } = string.Empty;
+  private string _vector = string.Empty;
+  private string _qAngle = string.Empty;
+  private Vector _cachedPosition;
+  private bool _hasCachedPosition;
+  private QAngle _cachedAngle;
+  private bool _hasCachedAngle;
+
+  public string Vector
+  {
+    get => _vector;
+    set
+    {
+      _vector = value;
+      _hasCachedPosition = false;
+    }
+  }
+
+  public string QAngle
+  {
+    get => _qAngle;
+    set
+    {
+      _qAngle = value;
+      _hasCachedAngle = false;
+    }
+  }
+
   public Team Team { get; set; }
   public Bombsite Bombsite { get; set; }
   public bool CanBePlanter { get; set; }
@@ -16,8 +41,32 @@ public sealed class Spawn
   public string? Name { get; set; }
 
   [JsonIgnore]
-  public Vector Position => ParseUtil.ParseVector(Vector);
+  public Vector Position
+  {
+    get
+    {
+      if (!_hasCachedPosition)
+      {
+        _cachedPosition = ParseUtil.ParseVector(_vector);
+        _hasCachedPosition = true;
+      }
+
+      return _cachedPosition;
+    }
+  }
 
   [JsonIgnore]
-  public QAngle Angle => ParseUtil.ParseQAngle(QAngle);
+  public QAngle Angle
+  {
+    get
+    {
+      if (!_hasCachedAngle)
+      {
+        _cachedAngle = ParseUtil.ParseQAngle(_qAngle);
+        _hasCachedAngle = true;
+      }
+
+      return _cachedAngle;
+    }
+  }
 }

@@ -30,24 +30,39 @@ public sealed class ClutchAnnounceService : IClutchAnnounceService
   {
     if (_clutchSteamId is not null) return;
 
-    var alive = _core.PlayerManager.GetAllPlayers()
-      .Where(p => p.IsValid && p.Controller.PawnIsAlive)
-      .ToList();
+    var aliveTCount = 0;
+    var aliveCtCount = 0;
+    ulong lastTSteamId = 0;
+    ulong lastCtSteamId = 0;
 
-    var aliveT = alive.Where(p => (Team)p.Controller.TeamNum == Team.T).ToList();
-    var aliveCt = alive.Where(p => (Team)p.Controller.TeamNum == Team.CT).ToList();
+    foreach (var p in _core.PlayerManager.GetAllPlayers())
+    {
+      if (p is null || !p.IsValid || !p.Controller.PawnIsAlive) continue;
 
-    if (aliveT.Count == 1 && aliveCt.Count >= MinOpponents)
+      var team = (Team)p.Controller.TeamNum;
+      if (team == Team.T)
+      {
+        aliveTCount++;
+        lastTSteamId = p.SteamID;
+      }
+      else if (team == Team.CT)
+      {
+        aliveCtCount++;
+        lastCtSteamId = p.SteamID;
+      }
+    }
+
+    if (aliveTCount == 1 && aliveCtCount >= MinOpponents)
     {
       _clutchTeam = Team.T;
-      _clutchSteamId = aliveT[0].SteamID;
-      _opponents = aliveCt.Count;
+      _clutchSteamId = lastTSteamId;
+      _opponents = aliveCtCount;
     }
-    else if (aliveCt.Count == 1 && aliveT.Count >= MinOpponents)
+    else if (aliveCtCount == 1 && aliveTCount >= MinOpponents)
     {
       _clutchTeam = Team.CT;
-      _clutchSteamId = aliveCt[0].SteamID;
-      _opponents = aliveT.Count;
+      _clutchSteamId = lastCtSteamId;
+      _opponents = aliveTCount;
     }
   }
 
@@ -57,8 +72,8 @@ public sealed class ClutchAnnounceService : IClutchAnnounceService
 
     if (winner == _clutchTeam)
     {
-      var player = _core.PlayerManager.GetAllPlayers().FirstOrDefault(p => p.IsValid && p.SteamID == _clutchSteamId.Value);
-      var name = player?.Controller?.PlayerName ?? "unknown";
+      var player = _core.PlayerManager.GetPlayerFromSteamId(_clutchSteamId.Value);
+      var name = player is not null && player.IsValid ? (player.Controller?.PlayerName ?? "unknown") : "unknown";
       _messages.BroadcastChat($"{name} clutched 1v{_opponents}");
     }
 

@@ -1,4 +1,5 @@
 using SwiftlyS2.Shared;
+using SwiftlyS2.Shared.Convars;
 using SwiftlyS2.Shared.Players;
 using SwiftlyS2_Retakes.Interfaces;
 using SwiftlyS2_Retakes.Models;
@@ -11,6 +12,7 @@ public sealed class AnnouncementService : IAnnouncementService
   private readonly IRetakesConfigService _config;
   private readonly IMessageService _messages;
   private readonly IRetakesStateService _state;
+  private IConVar<bool>? _buyMenuEnabledConVar;
 
   public AnnouncementService(ISwiftlyCore core, IRetakesConfigService config, IMessageService messages, IRetakesStateService state)
   {
@@ -22,25 +24,27 @@ public sealed class AnnouncementService : IAnnouncementService
 
   public void ClearAnnouncement()
   {
-    foreach (var player in _core.PlayerManager.GetAllPlayers())
-    {
-      if (player is null || !player.IsValid) continue;
-      player.SendCenterHTML(string.Empty, 1);
-    }
+    _core.PlayerManager.SendCenterHTML(string.Empty, 1);
   }
 
   public void AnnounceBombsite(Bombsite bombsite, RoundType roundType, Team lastWinner)
   {
     var site = bombsite == Bombsite.A ? "A" : "B";
 
-    var buyMenuEnabled = _core.ConVar.Find<bool>("retakes_buymenu_enabled")?.Value ?? false;
+    _buyMenuEnabledConVar ??= _core.ConVar.Find<bool>("retakes_buymenu_enabled");
+    var buyMenuEnabled = _buyMenuEnabledConVar?.Value ?? false;
 
-    var alive = _core.PlayerManager.GetAllPlayers()
-      .Where(p => p.IsValid && p.Controller.PawnIsAlive)
-      .ToList();
+    var allPlayers = _core.PlayerManager.GetAllPlayers();
+    var ctAlive = 0;
+    var tAlive = 0;
 
-    var ctAlive = alive.Count(p => (Team)p.Controller.TeamNum == Team.CT);
-    var tAlive = alive.Count(p => (Team)p.Controller.TeamNum == Team.T);
+    foreach (var p in allPlayers)
+    {
+      if (p is null || !p.IsValid || !p.Controller.PawnIsAlive) continue;
+      var team = (Team)p.Controller.TeamNum;
+      if (team == Team.CT) ctAlive++;
+      else if (team == Team.T) tAlive++;
+    }
 
     var roundTypeText = roundType switch
     {
@@ -71,7 +75,7 @@ public sealed class AnnouncementService : IAnnouncementService
       $"</font>" +
       $"</div>";
 
-    foreach (var player in _core.PlayerManager.GetAllPlayers())
+    foreach (var player in allPlayers)
     {
       if (player is null || !player.IsValid) continue;
       var loc = _core.Translation.GetPlayerLocalizer(player);

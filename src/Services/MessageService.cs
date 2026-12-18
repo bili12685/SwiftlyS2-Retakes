@@ -11,17 +11,49 @@ public sealed class MessageService : IMessageService
   private readonly ISwiftlyCore _core;
   private readonly IRetakesConfigService _config;
 
+  private string? _cachedRawPrefix;
+  private string? _cachedRawColor;
+  private string _cachedPrefix = "Retakes |";
+  private string? _cachedColorTag;
+  private string? _cachedFormattedPrefix;
+  private string? _cachedColorizedPrefix;
+  private bool _prefixCacheInitialized;
+
   public MessageService(ISwiftlyCore core, IRetakesConfigService config)
   {
     _core = core;
     _config = config;
   }
 
+  private void EnsurePrefixCache()
+  {
+    var rawPrefix = _config?.Config?.Server?.ChatPrefix;
+    var rawColor = _config?.Config?.Server?.ChatPrefixColor;
+
+    if (_prefixCacheInitialized &&
+        string.Equals(rawPrefix, _cachedRawPrefix, StringComparison.Ordinal) &&
+        string.Equals(rawColor, _cachedRawColor, StringComparison.Ordinal))
+    {
+      return;
+    }
+
+    _cachedRawPrefix = rawPrefix;
+    _cachedRawColor = rawColor;
+    _cachedPrefix = !string.IsNullOrWhiteSpace(rawPrefix) ? rawPrefix.TrimEnd() : "Retakes |";
+    _cachedColorTag = ResolvePrefixColorTag(rawColor);
+    _cachedFormattedPrefix = GetFormattedPrefix(_cachedPrefix, _cachedColorTag);
+    _cachedColorizedPrefix = NeedsColorize(_cachedColorTag) && !string.IsNullOrEmpty(_cachedFormattedPrefix)
+      ? _cachedFormattedPrefix.Colored()
+      : _cachedFormattedPrefix;
+    _prefixCacheInitialized = true;
+  }
+
   public string FormatChat(string message)
   {
-    var prefix = GetPrefix();
-    var colorTag = GetPrefixColorTag();
-    var formattedPrefix = GetFormattedPrefix(prefix, colorTag);
+    EnsurePrefixCache();
+    var prefix = _cachedPrefix;
+    var colorTag = _cachedColorTag;
+    var formattedPrefix = _cachedFormattedPrefix;
 
     if (string.IsNullOrWhiteSpace(message)) return formattedPrefix ?? prefix;
 
@@ -56,14 +88,27 @@ public sealed class MessageService : IMessageService
     }
 
     if (string.IsNullOrWhiteSpace(trimmed)) return formattedPrefix ?? prefix;
+
+    if (NeedsColorize(colorTag))
+    {
+      var colorizedPrefix = _cachedColorizedPrefix ?? prefix;
+      var body = trimmed.IndexOf('[') >= 0 ? trimmed.Colored() : trimmed;
+      return string.IsNullOrEmpty(colorizedPrefix) ? body : $"{colorizedPrefix} {body}";
+    }
+
     var appliedPrefix = formattedPrefix ?? prefix;
-    var combined = string.IsNullOrEmpty(appliedPrefix) ? trimmed : $"{appliedPrefix} {trimmed}";
-    return NeedsColorize(colorTag) ? combined.Colored() : combined;
+    return string.IsNullOrEmpty(appliedPrefix) ? trimmed : $"{appliedPrefix} {trimmed}";
   }
 
   public void Chat(IPlayer player, string message)
   {
     if (player is null || !player.IsValid || string.IsNullOrEmpty(message)) return;
+
+    if (message.IndexOf('\n') < 0)
+    {
+      player.SendMessage(MessageType.Chat, string.IsNullOrWhiteSpace(message) ? " " : FormatChat(message));
+      return;
+    }
 
     var lines = message.Split('\n');
     foreach (var line in lines)
@@ -81,6 +126,12 @@ public sealed class MessageService : IMessageService
   {
     if (string.IsNullOrEmpty(message)) return;
 
+    if (message.IndexOf('\n') < 0)
+    {
+      _core.PlayerManager.SendChat(string.IsNullOrWhiteSpace(message) ? " " : FormatChat(message));
+      return;
+    }
+
     var lines = message.Split('\n');
     foreach (var line in lines)
     {
@@ -93,16 +144,7 @@ public sealed class MessageService : IMessageService
     }
   }
 
-  private string GetPrefix()
-  {
-    var configured = _config?.Config?.Server?.ChatPrefix;
-    if (!string.IsNullOrWhiteSpace(configured)) return configured.TrimEnd();
-
-    // Fallback to legacy prefix if config missing.
-    return "Retakes |";
-  }
-
-  private string? GetFormattedPrefix(string prefix, string? colorTag)
+  private static string? GetFormattedPrefix(string prefix, string? colorTag)
   {
     if (string.IsNullOrWhiteSpace(prefix)) return null;
 
@@ -116,9 +158,8 @@ public sealed class MessageService : IMessageService
 
   private static bool NeedsColorize(string? colorTag) => !string.IsNullOrWhiteSpace(colorTag);
 
-  private string? GetPrefixColorTag()
+  private static string? ResolvePrefixColorTag(string? color)
   {
-    var color = _config?.Config?.Server?.ChatPrefixColor;
     if (string.IsNullOrWhiteSpace(color)) return "green"; // default green
 
     var c = color.Trim().ToLowerInvariant();

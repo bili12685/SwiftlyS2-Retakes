@@ -83,9 +83,12 @@ public sealed class PlayerEventHandlers
 
   private HookResult OnClientCommand(int playerId, string commandLine)
   {
-    // Check if this is a team-related command
-    var cmd = commandLine.Trim().ToLowerInvariant();
-    if (!cmd.StartsWith("jointeam") && !cmd.StartsWith("spectate"))
+    if (string.IsNullOrEmpty(commandLine)) return HookResult.Continue;
+
+    // Check if this is a team-related command without allocating on unrelated commands
+    var cmd = commandLine.AsSpan().Trim();
+    var isJoinTeam = cmd.StartsWith("jointeam", StringComparison.OrdinalIgnoreCase);
+    if (!isJoinTeam && !cmd.StartsWith("spectate", StringComparison.OrdinalIgnoreCase))
     {
       return HookResult.Continue;
     }
@@ -104,45 +107,53 @@ public sealed class PlayerEventHandlers
     var player = core.PlayerManager.GetPlayer(playerId);
     if (player is null || !player.IsValid) return HookResult.Continue;
 
-    var currentTeam = (Team)player.Controller.TeamNum;
-
     // Allow switching to spectator unconditionally
-    if (cmd.StartsWith("spectate"))
+    if (!isJoinTeam)
     {
       return HookResult.Continue;
     }
 
-    if (cmd.StartsWith("jointeam"))
+    var currentTeam = (Team)player.Controller.TeamNum;
+
+    // Extract the optional second argument (team number) without splitting into a string[]
+    var rest = cmd["jointeam".Length..];
+    var spaceIdx = rest.IndexOf(' ');
+    if (spaceIdx >= 0)
     {
-      var parts = cmd.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-      // Only enforce queue when joining T (2) or CT (3). Allow team 0 (none/auto)
-      // and team 1 (spectator) through unconditionally.
-      if (parts.Length >= 2 && parts[1] != "2" && parts[1] != "3")
+      rest = rest[spaceIdx..].TrimStart();
+      if (!rest.IsEmpty)
       {
+        var argEnd = rest.IndexOf(' ');
+        var arg = argEnd >= 0 ? rest[..argEnd] : rest;
+        // Only enforce queue when joining T (2) or CT (3). Allow team 0 (none/auto)
+        // and team 1 (spectator) through unconditionally.
+        if (!arg.Equals("2", StringComparison.Ordinal) && !arg.Equals("3", StringComparison.Ordinal))
+        {
+          return HookResult.Continue;
+        }
+      }
+    }
+
+    // Player on T/CT trying to switch teams mid-round — block
+    if (currentTeam == Team.T || currentTeam == Team.CT)
+    {
+      return HookResult.Stop;
+    }
+
+    // Player in spectator/none trying to join T/CT — enforce queue
+    if (_config.Config.Queue.Enabled)
+    {
+      if (_queue.IsActive(player.SteamID))
+      {
+        // Already tracked as active, allow
         return HookResult.Continue;
       }
 
-      // Player on T/CT trying to switch teams mid-round — block
-      if (currentTeam == Team.T || currentTeam == Team.CT)
+      if (_queue.ActiveCount >= _config.Config.Queue.MaxPlayers)
       {
+        // Queue is full — send to queue, block the join
+        _queue.OnPlayerJoinedTeam(player, currentTeam, Team.CT);
         return HookResult.Stop;
-      }
-
-      // Player in spectator/none trying to join T/CT — enforce queue
-      if (_config.Config.Queue.Enabled)
-      {
-        if (_queue.IsActive(player.SteamID))
-        {
-          // Already tracked as active, allow
-          return HookResult.Continue;
-        }
-
-        if (_queue.ActiveCount >= _config.Config.Queue.MaxPlayers)
-        {
-          // Queue is full — send to queue, block the join
-          _queue.OnPlayerJoinedTeam(player, currentTeam, Team.CT);
-          return HookResult.Stop;
-        }
       }
     }
 
@@ -173,7 +184,6 @@ public sealed class PlayerEventHandlers
   {
     var player = @event.UserIdPlayer;
     if (player is null || !player.IsValid) return HookResult.Continue;
-    var isHuman = PlayerUtil.IsHuman(player);
 
     var core = _core;
     if (core is not null)
@@ -185,25 +195,27 @@ public sealed class PlayerEventHandlers
       }
     }
 
+    if (!_state.RoundLive) return HookResult.Continue;
+    if (!PlayerUtil.IsHuman(player)) return HookResult.Continue;
+
     // If the round is already live and this player wasn't in the round participants list,
     // keep them as spectator until next round to avoid default map spawns.
-    if (_state.RoundLive && !_state.IsRoundParticipant(player.SteamID))
+    if (!_state.IsRoundParticipant(player.SteamID))
     {
-      if (!isHuman)
-      {
-        return HookResult.Continue;
-      }
-
       var team = (Team)player.Controller.TeamNum;
       if (team == Team.T || team == Team.CT)
       {
         if (core is not null)
         {
-          var teamPlayers = core.PlayerManager.GetAllPlayers()
-            .Where(p => p.IsValid)
-            .ToList();
-          var tCount = teamPlayers.Count(p => (Team)p.Controller.TeamNum == Team.T);
-          var ctCount = teamPlayers.Count(p => (Team)p.Controller.TeamNum == Team.CT);
+          var tCount = 0;
+          var ctCount = 0;
+          foreach (var p in core.PlayerManager.GetAllPlayers())
+          {
+            if (p is null || !p.IsValid) continue;
+            var pTeam = (Team)p.Controller.TeamNum;
+            if (pTeam == Team.T) tCount++;
+            else if (pTeam == Team.CT) ctCount++;
+          }
 
           // Special case: if the server is effectively 1v0, put the joiner on the empty team
           // and restart the round so everyone gets proper retake spawns.
@@ -238,7 +250,7 @@ public sealed class PlayerEventHandlers
 
     // Prevent manual team switching mid-round: keep participants on their locked team.
     // Allow switching to spectator (voluntary spec).
-    if (isHuman && _state.RoundLive && _state.TryGetLockedTeam(player.SteamID, out var lockedTeam))
+    if (_state.TryGetLockedTeam(player.SteamID, out var lockedTeam))
     {
       var currentTeam = (Team)player.Controller.TeamNum;
       if (lockedTeam == Team.T || lockedTeam == Team.CT)
@@ -272,22 +284,48 @@ public sealed class PlayerEventHandlers
 
     var core = _core;
     var spawnPlayer = player;
+    var clearMoney = !_config.Config.Weapons.BuyMenuEnabled;
+    var stripPistolHelmet = _allocation.CurrentRoundType == RoundType.Pistol && !_config.Config.Allocation.PistolHelmet;
+
     if (core is not null)
     {
       core.Scheduler.NextTick(() =>
       {
         if (spawnPlayer is null || !spawnPlayer.IsValid) return;
+
         _pawnLifecycle.OnPlayerSpawn(spawnPlayer);
+
+        if (clearMoney)
+        {
+          var money = spawnPlayer.Controller.InGameMoneyServices;
+          if (money is not null)
+          {
+            money.Account = 0;
+            money.AccountUpdated();
+            money.StartAccount = 0;
+            money.StartAccountUpdated();
+          }
+        }
+
+        // Strip helmet carried over from warmup or re-applied by the engine on pistol rounds
+        if (stripPistolHelmet)
+        {
+          var pawn = spawnPlayer.Pawn;
+          if (pawn is not null && pawn.IsValid && pawn.ItemServices is CCSPlayer_ItemServices svc && svc.HasHelmet)
+          {
+            svc.HasHelmet = false;
+            svc.HasHelmetUpdated();
+          }
+        }
       });
 
       // Apply retake spawn assignment recorded in EventRoundPrestart, after the
       // engine has finalized default spawn placement.
-      var teleportPlayer = player;
       core.Scheduler.NextWorldUpdate(() =>
       {
-        if (teleportPlayer is null || !teleportPlayer.IsValid) return;
-        if (!_spawnManager.TryConsumeSpawnFor(teleportPlayer.Slot, out var spawn)) return;
-        var pawn = teleportPlayer.Pawn;
+        if (spawnPlayer is null || !spawnPlayer.IsValid) return;
+        if (!_spawnManager.TryConsumeSpawnFor(spawnPlayer.Slot, out var spawn)) return;
+        var pawn = spawnPlayer.Pawn;
         if (pawn is null || !pawn.IsValid) return;
         pawn.Teleport(spawn.Position, spawn.Angle, SwiftlyS2.Shared.Natives.Vector.Zero);
       });
@@ -297,41 +335,9 @@ public sealed class PlayerEventHandlers
       _pawnLifecycle.OnPlayerSpawn(player);
     }
 
-    if (!_config.Config.Weapons.BuyMenuEnabled)
-    {
-      _core?.Scheduler.NextTick(() => {
-        if (player is null || !player.IsValid) return;
-        var money = player.Controller.InGameMoneyServices;
-        if (money is not null)
-        {
-          money.Account = 0;
-          money.AccountUpdated();
-          money.StartAccount = 0;
-          money.StartAccountUpdated();
-        }
-      });
-    }
-
-    if (player is not null && player.IsValid && PlayerUtil.IsHuman(player))
+    if (player.IsValid && PlayerUtil.IsHuman(player))
     {
       _soloBot.UpdateSoloBot();
-    }
-
-    // Strip helmet carried over from warmup or re-applied by the engine on pistol rounds
-    if (_allocation.CurrentRoundType == RoundType.Pistol && !_config.Config.Allocation.PistolHelmet)
-    {
-      var p = player;
-      _core?.Scheduler.NextTick(() =>
-      {
-        if (p is null || !p.IsValid) return;
-        var pawn = p.Pawn;
-        if (pawn is null || !pawn.IsValid) return;
-        if (pawn.ItemServices is CCSPlayer_ItemServices svc && svc.HasHelmet)
-        {
-          svc.HasHelmet = false;
-          svc.HasHelmetUpdated();
-        }
-      });
     }
 
     return HookResult.Continue;
@@ -342,15 +348,15 @@ public sealed class PlayerEventHandlers
     var core = _core;
     if (core is not null)
     {
-      var attackerId = @event.Attacker;
-      if (attackerId > 0)
+      var attacker = @event.AttackerPlayer;
+      if ((attacker is null || !attacker.IsValid) && @event.Attacker > 0)
       {
-        var attacker = core.PlayerManager.GetAllPlayers()
-          .FirstOrDefault(p => p.IsValid && (p.PlayerID == attackerId || p.Slot == attackerId));
-        if (attacker is not null)
-        {
-          _damageReport.OnPlayerKill(attacker);
-        }
+        attacker = core.PlayerManager.GetPlayer(@event.Attacker);
+      }
+
+      if (attacker is not null && attacker.IsValid)
+      {
+        _damageReport.OnPlayerKill(attacker);
       }
     }
 

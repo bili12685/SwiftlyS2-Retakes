@@ -37,8 +37,14 @@ public sealed class DamageReportService : IDamageReportService
     public int Hits;
   }
 
+  private readonly record struct ReportParticipant(IPlayer Player, ulong SteamId, string Name, int Health);
+
   // attacker -> victim -> stats
   private readonly Dictionary<ulong, Dictionary<ulong, PairStats>> _byAttacker = new();
+  private readonly HashSet<ulong> _activeKeysScratch = new();
+  private readonly List<ulong> _keysScratch = new();
+  private readonly List<ReportParticipant> _tParticipantsScratch = new();
+  private readonly List<ReportParticipant> _ctParticipantsScratch = new();
 
   public DamageReportService(ISwiftlyCore core, IMessageService messages)
   {
@@ -59,19 +65,27 @@ public sealed class DamageReportService : IDamageReportService
     }
 
     // Prune stale scores (e.g. bots disconnecting/rejoining and reusing slots).
-    var activeKeys = _core.PlayerManager.GetAllPlayers()
-      .Where(p => p is not null && p.IsValid)
-      .Where(p => (Team)p.Controller.TeamNum == Team.T || (Team)p.Controller.TeamNum == Team.CT)
-      .Select(GetScoreKey)
-      .Where(k => k != 0)
-      .ToHashSet();
-
     if (_scoreByPlayer.Count > 0)
     {
-      var keys = _scoreByPlayer.Keys.ToList();
-      foreach (var k in keys)
+      _activeKeysScratch.Clear();
+      foreach (var p in _core.PlayerManager.GetAllPlayers())
       {
-        if (!activeKeys.Contains(k)) _scoreByPlayer.Remove(k);
+        if (p is null || !p.IsValid) continue;
+        var team = (Team)p.Controller.TeamNum;
+        if (team != Team.T && team != Team.CT) continue;
+        var key = GetScoreKey(p);
+        if (key != 0) _activeKeysScratch.Add(key);
+      }
+
+      _keysScratch.Clear();
+      foreach (var k in _scoreByPlayer.Keys)
+      {
+        if (!_activeKeysScratch.Contains(k)) _keysScratch.Add(k);
+      }
+
+      foreach (var k in _keysScratch)
+      {
+        _scoreByPlayer.Remove(k);
       }
     }
   }
@@ -89,23 +103,16 @@ public sealed class DamageReportService : IDamageReportService
 
     if (_scoreByPlayer.Count > 0)
     {
-      var keys = _scoreByPlayer.Keys.ToList();
-      foreach (var key in keys)
+      _keysScratch.Clear();
+      _keysScratch.AddRange(_scoreByPlayer.Keys);
+      foreach (var key in _keysScratch)
       {
         _scoreByPlayer[key] *= ScoreDecay;
       }
     }
 
-    foreach (var (attackerSteamId, byVictim) in _byAttacker)
+    foreach (var (attackerSteamId, dmg) in _lastRoundDamage)
     {
-      var dmg = 0;
-      foreach (var (_, stats) in byVictim)
-      {
-        dmg += stats.Damage;
-      }
-
-      if (dmg <= 0) continue;
-
       if (_scoreByPlayer.TryGetValue(attackerSteamId, out var prev))
       {
         _scoreByPlayer[attackerSteamId] = prev + dmg;
@@ -210,46 +217,56 @@ public sealed class DamageReportService : IDamageReportService
   {
     if (!_enabled.Value) return;
 
-    var players = _core.PlayerManager.GetAllPlayers()
-      .Where(p => p is not null && p.IsValid)
-      .Where(p => (Team)p.Controller.TeamNum == Team.T || (Team)p.Controller.TeamNum == Team.CT)
-      .ToList();
+    _tParticipantsScratch.Clear();
+    _ctParticipantsScratch.Clear();
 
-    if (players.Count == 0) return;
-
-    foreach (var viewer in players)
+    foreach (var p in _core.PlayerManager.GetAllPlayers())
     {
-      var viewerTeam = (Team)viewer.Controller.TeamNum;
+      if (p is null || !p.IsValid) continue;
+      var team = (Team)p.Controller.TeamNum;
+      if (team != Team.T && team != Team.CT) continue;
 
-      var opponents = players
-        .Where(p => p.SteamID != viewer.SteamID)
-        .Where(p => (Team)p.Controller.TeamNum != viewerTeam)
-        .ToList();
+      var hp = 0;
+      if (p.Pawn is not null && p.Pawn.IsValid)
+      {
+        try
+        {
+          hp = p.Pawn.Health;
+        }
+        catch
+        {
+          hp = 0;
+        }
+      }
 
-      if (opponents.Count == 0) continue;
+      var participant = new ReportParticipant(p, p.SteamID, p.Controller.PlayerName, hp);
+      if (team == Team.T) _tParticipantsScratch.Add(participant);
+      else _ctParticipantsScratch.Add(participant);
+    }
 
-      var loc = _core.Translation.GetPlayerLocalizer(viewer);
-      _messages.Chat(viewer, "\n" + loc["damage.report.header"].Colored());
+    if (_tParticipantsScratch.Count == 0 || _ctParticipantsScratch.Count == 0) return;
+
+    PrintTeamReport(_tParticipantsScratch, _ctParticipantsScratch);
+    PrintTeamReport(_ctParticipantsScratch, _tParticipantsScratch);
+  }
+
+  private void PrintTeamReport(List<ReportParticipant> viewers, List<ReportParticipant> opponents)
+  {
+    foreach (var viewer in viewers)
+    {
+      if (viewer.Player.IsFakeClient) continue;
+
+      var loc = _core.Translation.GetPlayerLocalizer(viewer.Player);
+      _messages.Chat(viewer.Player, "\n" + loc["damage.report.header"].Colored());
 
       foreach (var opp in opponents)
       {
-        GetStats(viewer.SteamID, opp.SteamID, out var dealtDmg, out var dealtHits);
-        GetStats(opp.SteamID, viewer.SteamID, out var takenDmg, out var takenHits);
+        if (opp.SteamId == viewer.SteamId) continue;
 
-        var hp = 0;
-        if (opp.Pawn is not null && opp.Pawn.IsValid)
-        {
-          try
-          {
-            hp = opp.Pawn.Health;
-          }
-          catch
-          {
-            hp = 0;
-          }
-        }
+        GetStats(viewer.SteamId, opp.SteamId, out var dealtDmg, out var dealtHits);
+        GetStats(opp.SteamId, viewer.SteamId, out var takenDmg, out var takenHits);
 
-        _messages.Chat(viewer, loc["damage.report.line", dealtDmg, dealtHits, takenDmg, takenHits, opp.Controller.PlayerName, hp].Colored());
+        _messages.Chat(viewer.Player, loc["damage.report.line", dealtDmg, dealtHits, takenDmg, takenHits, opp.Name, opp.Health].Colored());
       }
     }
   }

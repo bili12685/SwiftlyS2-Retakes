@@ -29,7 +29,6 @@ public sealed class WeaponAliasConfigService : IWeaponAliasConfigService
   {
     _core = core;
     _logger = logger;
-    LoadOrCreate();
   }
 
   public IReadOnlyCollection<string> AllAliases => _aliases.Keys;

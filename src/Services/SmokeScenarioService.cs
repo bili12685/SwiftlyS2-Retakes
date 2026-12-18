@@ -24,29 +24,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
     projectile = null;
     try
     {
-      var type = AppDomain.CurrentDomain.GetAssemblies()
-        .Select(a => a.GetType("SwiftlyS2.Core.SchemaDefinitions.CSmokeGrenadeProjectileImpl", throwOnError: false))
-        .FirstOrDefault(t => t is not null);
-
-      if (type is null)
-      {
-        return false;
-      }
-
-      var method = type.GetMethod(
-        "EmitGrenade",
-        System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static,
-        binder: null,
-        types: new[] { typeof(Vector), typeof(QAngle), typeof(Vector), typeof(Team), typeof(CBasePlayerPawn) },
-        modifiers: null);
-
-      if (method is null)
-      {
-        return false;
-      }
-
-      var obj = method.Invoke(null, new object?[] { pos, angle, velocity, team, owner });
-      projectile = obj as CSmokeGrenadeProjectile;
+      projectile = CSmokeGrenadeProjectile.EmitGrenade(pos, angle, velocity, team, owner);
       return projectile is not null && projectile.IsValid;
     }
     catch
@@ -87,7 +65,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
     {
       try
       {
-        _logger.LogPluginInformation(
+        _logger.LogPluginDebug(
           "Retakes: Spawning smoke scenario by ID {Id} at {Position} for bombsite {Bombsite}",
           scenario.Id,
           scenario.Vector,
@@ -106,12 +84,12 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
 
   public SmokeScenario? SpawnSmokesForBombsite(Bombsite bombsite)
   {
-    _logger.LogPluginInformation("Retakes: SpawnSmokesForBombsite called for bombsite {Bombsite}", bombsite);
-    _logger.LogPluginInformation("Retakes: Total smoke scenarios in config: {Total}", _mapConfig.SmokeScenarios.Count);
+    _logger.LogPluginDebug("Retakes: SpawnSmokesForBombsite called for bombsite {Bombsite}", bombsite);
+    _logger.LogPluginDebug("Retakes: Total smoke scenarios in config: {Total}", _mapConfig.SmokeScenarios.Count);
 
     var scenarios = GetSmokeScenariosForBombsite(bombsite);
 
-    _logger.LogPluginInformation("Retakes: Found {Count} smoke scenarios for bombsite {Bombsite}", scenarios.Count, bombsite);
+    _logger.LogPluginDebug("Retakes: Found {Count} smoke scenarios for bombsite {Bombsite}", scenarios.Count, bombsite);
 
     if (scenarios.Count == 0)
     {
@@ -124,7 +102,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
     {
       try
       {
-        _logger.LogPluginInformation(
+        _logger.LogPluginDebug(
           "Retakes: Spawning smoke scenario ID {Id} at {Position} for bombsite {Bombsite}",
           chosen.Id,
           chosen.Vector,
@@ -132,7 +110,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
 
         SpawnSmoke(chosen);
 
-        _logger.LogPluginInformation("Retakes: Finished spawning smoke scenario ID {Id} for bombsite {Bombsite}", chosen.Id, bombsite);
+        _logger.LogPluginDebug("Retakes: Finished spawning smoke scenario ID {Id} for bombsite {Bombsite}", chosen.Id, bombsite);
       }
       catch (Exception ex)
       {
@@ -165,7 +143,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
         ownerPawn,
         out var smokeProjectile);
 
-      _logger.LogPluginInformation(
+      _logger.LogPluginDebug(
         "Retakes: Smoke projectile spawn path: {SpawnPath}",
         didEmit ? "core_emitgrenade" : "create_entity_fallback");
 
@@ -201,45 +179,43 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
       smokeProjectile.DetonateTime.Value = _core.Engine.GlobalVars.CurrentTime + 0.10f;
       smokeProjectile.DetonateTimeUpdated();
 
-      _core.Scheduler.DelayBySeconds(2.0f, () =>
+      var fallbackParticle = (_smokeFallbackParticle.Value ?? string.Empty).Trim();
+      if (!string.IsNullOrEmpty(fallbackParticle) || LoggingToggle.DebugEnabled)
       {
-        if (!smokeProjectile.IsValid) return;
-
-        _logger.LogPluginInformation(
-          "Retakes: Smoke post-check at {Position}: DidSmokeEffect={DidSmokeEffect}, IsLive={IsLive}",
-          scenario.Vector,
-          smokeProjectile.DidSmokeEffect,
-          smokeProjectile.IsLive);
-
-        if (!smokeProjectile.DidSmokeEffect)
+        _core.Scheduler.DelayBySeconds(2.0f, () =>
         {
-          var filter = new CRecipientFilter(NetChannelBufType_t.BUF_RELIABLE);
-          filter.AddAllPlayers();
+          if (!smokeProjectile.IsValid) return;
 
-          var particleName = (_smokeFallbackParticle.Value ?? string.Empty).Trim();
-          if (string.IsNullOrEmpty(particleName))
-          {
-            return;
-          }
-
-          _core.Engine.DispatchParticleEffect(
-            particleName,
-            ParticleAttachment_t.PATTACH_ABSORIGIN,
-            0,
-            string.Empty,
-            filter,
-            resetAllParticlesOnEntity: false,
-            splitScreenSlot: 0,
-            entity: smokeProjectile);
-
-          _logger.LogPluginInformation(
-            "Retakes: Smoke particle fallback dispatched at {Position} (particle: {Particle})",
+          _logger.LogPluginDebug(
+            "Retakes: Smoke post-check at {Position}: DidSmokeEffect={DidSmokeEffect}, IsLive={IsLive}",
             scenario.Vector,
-            particleName);
-        }
-      });
+            smokeProjectile.DidSmokeEffect,
+            smokeProjectile.IsLive);
 
-      _logger.LogPluginInformation("Retakes: Smoke grenade spawned at {Position} (forced detonation)", scenario.Vector);
+          if (!smokeProjectile.DidSmokeEffect && !string.IsNullOrEmpty(fallbackParticle))
+          {
+            var filter = new CRecipientFilter(NetChannelBufType_t.BUF_RELIABLE);
+            filter.AddAllPlayers();
+
+            _core.Engine.DispatchParticleEffect(
+              fallbackParticle,
+              ParticleAttachment_t.PATTACH_ABSORIGIN,
+              0,
+              string.Empty,
+              filter,
+              resetAllParticlesOnEntity: false,
+              splitScreenSlot: 0,
+              entity: smokeProjectile);
+
+            _logger.LogPluginDebug(
+              "Retakes: Smoke particle fallback dispatched at {Position} (particle: {Particle})",
+              scenario.Vector,
+              fallbackParticle);
+          }
+        });
+      }
+
+      _logger.LogPluginDebug("Retakes: Smoke grenade spawned at {Position} (forced detonation)", scenario.Vector);
     }
     catch (Exception ex)
     {
