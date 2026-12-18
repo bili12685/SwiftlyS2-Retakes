@@ -1,25 +1,33 @@
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
+using SwiftlyS2.Shared.Events;
 using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.SchemaDefinitions;
 using SwiftlyS2.Shared.Players;
 using SwiftlyS2_Retakes.Interfaces;
 using SwiftlyS2_Retakes.Models;
+using SwiftlyS2_Retakes.Utils;
 
 namespace SwiftlyS2_Retakes.Services;
 
 public sealed class SpawnVisualizationService : ISpawnVisualizationService
 {
+  private const long OrientationUpdateIntervalMs = 100L;
+  private const float ViewerMoveThresholdSq = 4.0f;
+
   private readonly ILogger _logger;
   private readonly ISwiftlyCore _core;
 
   private readonly List<uint> _beamEntityIndices = new();
 
   private readonly Dictionary<int, List<uint>> _textEntityIndicesByViewer = new();
+  private readonly Dictionary<int, (float X, float Y)> _lastViewerPositions = new();
   private readonly Dictionary<uint, Vector> _textPositions = new();
   private readonly HashSet<int> _activeViewers = new();
+  private readonly List<int> _staleViewersScratch = new();
 
-  private bool _tickHandlerRegistered;
+  private bool _handlersRegistered;
+  private long _lastOrientationUpdateMs;
 
   public SpawnVisualizationService(ILogger logger, ISwiftlyCore core)
   {
@@ -27,31 +35,96 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
     _core = core;
   }
 
-  private void EnsureTickHandlerRegistered()
+  private void EnsureHandlersRegistered()
   {
-    if (_tickHandlerRegistered) return;
+    if (_handlersRegistered) return;
     _core.Event.OnTick += OnTick;
-    _tickHandlerRegistered = true;
+    _core.Event.OnClientDisconnected += OnClientDisconnected;
+    _handlersRegistered = true;
   }
 
-  private void UnregisterTickHandlerIfNotNeeded()
+  private void UnregisterHandlersIfNotNeeded()
   {
-    if (!_tickHandlerRegistered) return;
+    if (!_handlersRegistered) return;
     if (_activeViewers.Count != 0) return;
 
     _core.Event.OnTick -= OnTick;
-    _tickHandlerRegistered = false;
+    _core.Event.OnClientDisconnected -= OnClientDisconnected;
+    _handlersRegistered = false;
+  }
+
+  private void OnClientDisconnected(IOnClientDisconnectedEvent @event)
+  {
+    RemoveViewer(@event.PlayerId);
+  }
+
+  private void RemoveViewer(int viewerSlot)
+  {
+    var removed = _activeViewers.Remove(viewerSlot);
+    _lastViewerPositions.Remove(viewerSlot);
+
+    if (_textEntityIndicesByViewer.TryGetValue(viewerSlot, out var textIndices))
+    {
+      foreach (var idx in textIndices)
+      {
+        var text = _core.EntitySystem.GetEntityByIndex<CPointWorldText>(idx);
+        if (text is not null && text.IsValid)
+        {
+          text.Despawn();
+        }
+
+        _textPositions.Remove(idx);
+      }
+
+      textIndices.Clear();
+      _textEntityIndicesByViewer.Remove(viewerSlot);
+      removed = true;
+    }
+
+    if (removed)
+    {
+      UnregisterHandlersIfNotNeeded();
+    }
   }
 
   private void OnTick()
   {
+    if (_activeViewers.Count == 0) return;
+
+    var nowMs = Environment.TickCount64;
+    if (nowMs - _lastOrientationUpdateMs < OrientationUpdateIntervalMs) return;
+    _lastOrientationUpdateMs = nowMs;
+
+    _staleViewersScratch.Clear();
+
     foreach (var viewerSlot in _activeViewers)
     {
       var player = _core.PlayerManager.GetPlayer(viewerSlot);
-      if (player is null || !player.IsValid || player.PlayerPawn is null) continue;
+      if (player is null || !player.IsValid)
+      {
+        _staleViewersScratch.Add(viewerSlot);
+        continue;
+      }
+
+      if (player.PlayerPawn is null) continue;
 
       var playerPos = player.PlayerPawn.AbsOrigin;
       if (playerPos is null) continue;
+
+      var px = playerPos.Value.X;
+      var py = playerPos.Value.Y;
+
+      if (_lastViewerPositions.TryGetValue(viewerSlot, out var lastPos))
+      {
+        var moveDx = px - lastPos.X;
+        var moveDy = py - lastPos.Y;
+        if (moveDx * moveDx + moveDy * moveDy < ViewerMoveThresholdSq)
+        {
+          continue;
+        }
+      }
+
+      _lastViewerPositions[viewerSlot] = (px, py);
 
       if (!_textEntityIndicesByViewer.TryGetValue(viewerSlot, out var textIndices)) continue;
 
@@ -62,13 +135,22 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
 
         if (!_textPositions.TryGetValue(index, out var textPos)) continue;
 
-        var dx = playerPos.Value.X - textPos.X;
-        var dy = playerPos.Value.Y - textPos.Y;
+        var dx = px - textPos.X;
+        var dy = py - textPos.Y;
         var yaw = MathF.Atan2(dy, dx) * (180f / MathF.PI) + 90f;
 
         var newAngles = new QAngle(0f, yaw, 90f);
         text.Teleport(textPos, newAngles, Vector.Zero);
       }
+    }
+
+    if (_staleViewersScratch.Count > 0)
+    {
+      foreach (var staleSlot in _staleViewersScratch)
+      {
+        RemoveViewer(staleSlot);
+      }
+      _staleViewersScratch.Clear();
     }
   }
 
@@ -87,13 +169,22 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
       CreateBeam(spawn);
     }
 
-    var viewers = _core.PlayerManager.GetAllPlayers().Where(p => p.IsValid).ToList();
-    foreach (var viewer in viewers)
+    var viewers = GetHumanViewers();
+    if (viewers.Count > 0)
     {
-      EnsureViewerInitialized(viewer);
-      foreach (var spawn in spawnList)
+      var spawnLabels = new string[spawnList.Count];
+      for (var i = 0; i < spawnList.Count; i++)
       {
-        CreateLabelForViewer(viewer, spawn, viewers);
+        spawnLabels[i] = BuildLabel(spawnList[i]);
+      }
+
+      foreach (var viewer in viewers)
+      {
+        EnsureViewerInitialized(viewer);
+        for (var i = 0; i < spawnList.Count; i++)
+        {
+          CreateLabelForViewer(viewer, spawnList[i], spawnLabels[i], viewers);
+        }
       }
     }
 
@@ -127,19 +218,34 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
       CreateSmokeBeam(smokeList[i]);
     }
 
-    var viewers = _core.PlayerManager.GetAllPlayers().Where(p => p.IsValid).ToList();
-    foreach (var viewer in viewers)
+    var viewers = GetHumanViewers();
+    if (viewers.Count > 0)
     {
-      EnsureViewerInitialized(viewer);
-
-      foreach (var spawn in spawnList)
+      var spawnLabels = new string[spawnList.Count];
+      for (var i = 0; i < spawnList.Count; i++)
       {
-        CreateLabelForViewer(viewer, spawn, viewers);
+        spawnLabels[i] = BuildLabel(spawnList[i]);
       }
 
+      var smokeLabels = new string[smokeList.Count];
       for (var i = 0; i < smokeList.Count; i++)
       {
-        CreateSmokeLabelForViewer(viewer, smokeList[i], viewers);
+        smokeLabels[i] = BuildSmokeLabel(smokeList[i]);
+      }
+
+      foreach (var viewer in viewers)
+      {
+        EnsureViewerInitialized(viewer);
+
+        for (var i = 0; i < spawnList.Count; i++)
+        {
+          CreateLabelForViewer(viewer, spawnList[i], spawnLabels[i], viewers);
+        }
+
+        for (var i = 0; i < smokeList.Count; i++)
+        {
+          CreateSmokeLabelForViewer(viewer, smokeList[i], smokeLabels[i], viewers);
+        }
       }
     }
 
@@ -148,6 +254,19 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
       spawnList.Count,
       smokeList.Count,
       bombsite);
+  }
+
+  private List<IPlayer> GetHumanViewers()
+  {
+    var viewers = new List<IPlayer>();
+    foreach (var p in _core.PlayerManager.GetAllPlayers())
+    {
+      if (p is not null && p.IsValid && PlayerUtil.IsHuman(p))
+      {
+        viewers.Add(p);
+      }
+    }
+    return viewers;
   }
 
   public void HideSpawns()
@@ -179,9 +298,11 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
     _beamEntityIndices.Clear();
 
     _textEntityIndicesByViewer.Clear();
+    _lastViewerPositions.Clear();
     _textPositions.Clear();
     _activeViewers.Clear();
-    UnregisterTickHandlerIfNotNeeded();
+    _lastOrientationUpdateMs = 0;
+    UnregisterHandlersIfNotNeeded();
   }
 
   private void EnsureViewerInitialized(IPlayer viewer)
@@ -191,11 +312,17 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
       _textEntityIndicesByViewer[viewer.Slot] = new List<uint>();
     }
 
+    var viewerPos = viewer.PlayerPawn?.AbsOrigin;
+    if (viewerPos is not null)
+    {
+      _lastViewerPositions[viewer.Slot] = (viewerPos.Value.X, viewerPos.Value.Y);
+    }
+
     _activeViewers.Add(viewer.Slot);
-    EnsureTickHandlerRegistered();
+    EnsureHandlersRegistered();
   }
 
-  private void CreateLabelForViewer(IPlayer viewer, Spawn spawn, List<IPlayer> allViewers)
+  private void CreateLabelForViewer(IPlayer viewer, Spawn spawn, string labelText, List<IPlayer> allViewers)
   {
     try
     {
@@ -207,7 +334,7 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
 
       text.DispatchSpawn();
 
-      text.MessageText = BuildLabel(spawn);
+      text.MessageText = labelText;
       text.Enabled = true;
       text.Color = new Color(255, 255, 255, 255);
       text.FontSize = 48f;
@@ -216,15 +343,20 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
       text.JustifyHorizontal = PointWorldTextJustifyHorizontal_t.POINT_WORLD_TEXT_JUSTIFY_HORIZONTAL_CENTER;
       text.JustifyVertical = PointWorldTextJustifyVertical_t.POINT_WORLD_TEXT_JUSTIFY_VERTICAL_CENTER;
 
-      var pos = new Vector(spawn.Position.X, spawn.Position.Y, spawn.Position.Z + 50f);
+      var spawnPos = spawn.Position;
+      var pos = new Vector(spawnPos.X, spawnPos.Y, spawnPos.Z + 50f);
 
       var viewerPos = viewer.PlayerPawn?.AbsOrigin;
-      var yaw = spawn.Angle.Yaw;
+      float yaw;
       if (viewerPos is not null)
       {
         var dx = viewerPos.Value.X - pos.X;
         var dy = viewerPos.Value.Y - pos.Y;
         yaw = MathF.Atan2(dy, dx) * (180f / MathF.PI) + 90f;
+      }
+      else
+      {
+        yaw = spawn.Angle.Yaw;
       }
 
       var angles = new QAngle(0f, yaw, 90f);
@@ -256,7 +388,7 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
     return $"[{teamLabel}] {spawn.Bombsite} | ID {spawn.Id}{nameLabel}";
   }
 
-  private void CreateSmokeLabelForViewer(IPlayer viewer, SmokeScenario smoke, List<IPlayer> allViewers)
+  private void CreateSmokeLabelForViewer(IPlayer viewer, SmokeScenario smoke, string labelText, List<IPlayer> allViewers)
   {
     try
     {
@@ -268,7 +400,7 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
 
       text.DispatchSpawn();
 
-      text.MessageText = BuildSmokeLabel(smoke);
+      text.MessageText = labelText;
       text.Enabled = true;
       text.Color = new Color(255, 255, 255, 255);
       text.FontSize = 48f;
@@ -277,7 +409,8 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
       text.JustifyHorizontal = PointWorldTextJustifyHorizontal_t.POINT_WORLD_TEXT_JUSTIFY_HORIZONTAL_CENTER;
       text.JustifyVertical = PointWorldTextJustifyVertical_t.POINT_WORLD_TEXT_JUSTIFY_VERTICAL_CENTER;
 
-      var pos = new Vector(smoke.Position.X, smoke.Position.Y, smoke.Position.Z + 50f);
+      var smokePos = smoke.Position;
+      var pos = new Vector(smokePos.X, smokePos.Y, smokePos.Z + 50f);
 
       var viewerPos = viewer.PlayerPawn?.AbsOrigin;
       var yaw = 0f;

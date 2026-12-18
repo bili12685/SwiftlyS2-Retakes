@@ -16,6 +16,7 @@ public sealed class AfkManagerService : IAfkManagerService
 {
   private const float MovementInputThreshold = 0.001f;
   private const long MillisecondsPerSecond = 1000L;
+  private const long ActivityThrottleMs = 500L;
   private const int MinimumConfigValue = 1;
 
   private sealed class AfkState
@@ -46,6 +47,8 @@ public sealed class AfkManagerService : IAfkManagerService
   public void Register()
   {
     if (_tickHandlerRegistered) return;
+    if (!_config.Config.AfkManager.Enabled) return;
+
     _core.Event.OnTick += OnTick;
     _core.Event.OnClientDisconnected += OnClientDisconnected;
     _core.GameHooks.Controller.ProcessUsercmds.Pre += OnClientProcessUsercmds;
@@ -62,6 +65,18 @@ public sealed class AfkManagerService : IAfkManagerService
     _states.Clear();
   }
 
+  public void RefreshRegistration()
+  {
+    if (_config.Config.AfkManager.Enabled)
+    {
+      Register();
+    }
+    else
+    {
+      Unregister();
+    }
+  }
+
   private void OnClientProcessUsercmds(ref ProcessUsercmdsPreContext ctx)
   {
     try
@@ -70,15 +85,22 @@ public sealed class AfkManagerService : IAfkManagerService
       if (!cfg.Enabled) return;
       if (ctx.Params.Paused) return;
 
-      var rules = _core.EntitySystem.GetGameRules();
-      if (rules is not null && (rules.WarmupPeriod || rules.FreezePeriod)) return;
-
       var player = ctx.Params.Player;
       if (player is null || !player.IsValid) return;
       if (!PlayerUtil.IsHuman(player)) return;
 
       var nowMs = Environment.TickCount64;
-      var state = GetOrCreateAfkState(player.SteamID, nowMs);
+      if (_states.TryGetValue(player.SteamID, out var existing) &&
+          !existing.WasMovedToSpectatorByPlugin &&
+          nowMs - existing.LastActivityTickMs < ActivityThrottleMs)
+      {
+        return;
+      }
+
+      var rules = _core.EntitySystem.GetGameRules();
+      if (rules is not null && (rules.WarmupPeriod || rules.FreezePeriod)) return;
+
+      var state = existing ?? GetOrCreateAfkState(player.SteamID, nowMs);
 
       if (!HasPlayerInput(ctx.Params.Usercmds)) return;
 
@@ -133,13 +155,9 @@ public sealed class AfkManagerService : IAfkManagerService
       var isWarmup = rules is not null && rules.WarmupPeriod;
       var isFreeze = rules is not null && rules.FreezePeriod;
 
-      var players = _core.PlayerManager.GetAllPlayers()
-        .Where(p => p is not null)
-        .Where(PlayerUtil.IsHuman)
-        .ToList();
-
-      foreach (var player in players)
+      foreach (var player in _core.PlayerManager.GetAllPlayers())
       {
+        if (player is null || !PlayerUtil.IsHuman(player)) continue;
         ProcessPlayerAfkStatus(player, nowMs, isWarmup, isFreeze, idleBeforeSpecMs, specBeforeKickMs, kickReason);
       }
     }
@@ -202,33 +220,37 @@ public sealed class AfkManagerService : IAfkManagerService
     }
   }
 
-  private bool HasPlayerInput(IEnumerable<IUserCmd> usercmds)
+  private static bool HasPlayerInput(List<IUserCmd> usercmds)
   {
-    foreach (var ucmd in usercmds)
+    for (var i = 0; i < usercmds.Count; i++)
     {
+      var ucmd = usercmds[i];
       if (ucmd is null) continue;
       var cmd = ucmd.CSGOUserCmd;
       if (cmd is null) continue;
 
-      var buttons = cmd.Base.ButtonsPb;
+      var baseCmd = cmd.Base;
+      if (baseCmd is null) continue;
+
+      if (baseCmd.Mousedx != 0 || baseCmd.Mousedy != 0)
+      {
+        return true;
+      }
+
+      if (MathF.Abs(baseCmd.Forwardmove) > MovementInputThreshold ||
+          MathF.Abs(baseCmd.Leftmove) > MovementInputThreshold ||
+          MathF.Abs(baseCmd.Upmove) > MovementInputThreshold)
+      {
+        return true;
+      }
+
+      if (baseCmd.Impulse != 0)
+      {
+        return true;
+      }
+
+      var buttons = baseCmd.ButtonsPb;
       if (buttons.Buttonstate1 != 0 || buttons.Buttonstate2 != 0 || buttons.Buttonstate3 != 0)
-      {
-        return true;
-      }
-
-      if (MathF.Abs(cmd.Base.Forwardmove) > MovementInputThreshold || 
-          MathF.Abs(cmd.Base.Leftmove) > MovementInputThreshold || 
-          MathF.Abs(cmd.Base.Upmove) > MovementInputThreshold)
-      {
-        return true;
-      }
-
-      if (cmd.Base.Mousedx != 0 || cmd.Base.Mousedy != 0)
-      {
-        return true;
-      }
-
-      if (cmd.Base.Impulse != 0)
       {
         return true;
       }

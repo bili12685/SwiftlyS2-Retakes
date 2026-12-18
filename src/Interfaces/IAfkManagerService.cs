@@ -4,4 +4,5 @@ public interface IAfkManagerService
 {
   void Register();
   void Unregister();
+  void RefreshRegistration();
 }

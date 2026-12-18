@@ -31,6 +31,7 @@ public sealed class CommandHandlers
   private readonly IWeaponAliasConfigService _weaponAliasConfig;
   private readonly ISmokeScenarioService _smokeScenario;
   private readonly IAllocationService _allocation;
+  private readonly IAfkManagerService _afkManager;
 
   private readonly IMessageService _messages;
   private readonly List<Guid> _commandGuids = new();
@@ -47,7 +48,8 @@ public sealed class CommandHandlers
     IWeaponAliasConfigService weaponAliasConfig,
     ISmokeScenarioService smokeScenario,
     IAllocationService allocation,
-    IMessageService messages
+    IMessageService messages,
+    IAfkManagerService afkManager
   )
   {
     _mapConfig = mapConfig;
@@ -61,6 +63,7 @@ public sealed class CommandHandlers
     _smokeScenario = smokeScenario;
     _allocation = allocation;
     _messages = messages;
+    _afkManager = afkManager;
   }
 
   public void Register(ISwiftlyCore core)
@@ -1621,6 +1624,7 @@ public sealed class CommandHandlers
     try
     {
       _config.LoadOrCreate();
+      _afkManager.RefreshRegistration();
       if (core is not null)
         UnregisterAliasCommands(core);
       _weaponAliasConfig.LoadOrCreate();
