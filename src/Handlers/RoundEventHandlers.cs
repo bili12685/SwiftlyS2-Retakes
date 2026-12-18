@@ -49,7 +49,6 @@ public sealed class RoundEventHandlers
   private Guid _roundAnnounceMatchStartHook;
   private Guid _roundPrestartHook;
   private Guid _roundStartHook;
-  private Guid _roundPoststartHook;
   private Guid _roundFreezeEndHook;
   private Guid _roundEndHook;
   private Guid _warmupEndHook;
@@ -118,7 +117,6 @@ public sealed class RoundEventHandlers
     _roundPrestartHook = core.GameEvent.HookPre<EventRoundPrestart>(OnRoundPrestart);
     _roundAnnounceMatchStartHook = core.GameEvent.HookPre<EventRoundAnnounceMatchStart>(OnRoundAnnounceMatchStart);
     _roundStartHook = core.GameEvent.HookPre<EventRoundStart>(OnRoundStart);
-    _roundPoststartHook = core.GameEvent.HookPre<EventRoundPoststart>(OnRoundPoststart);
     _roundFreezeEndHook = core.GameEvent.HookPost<EventRoundFreezeEnd>(OnRoundFreezeEnd);
     _roundEndHook = core.GameEvent.HookPre<EventRoundEnd>(OnRoundEnd);
     _warmupEndHook = core.GameEvent.HookPre<EventWarmupEnd>(OnWarmupEnd);
@@ -127,15 +125,15 @@ public sealed class RoundEventHandlers
   public void Unregister(ISwiftlyCore core)
   {
     if (_roundPrestartHook != Guid.Empty) core.GameEvent.Unhook(_roundPrestartHook);
+    if (_roundAnnounceMatchStartHook != Guid.Empty) core.GameEvent.Unhook(_roundAnnounceMatchStartHook);
     if (_roundStartHook != Guid.Empty) core.GameEvent.Unhook(_roundStartHook);
-    if (_roundPoststartHook != Guid.Empty) core.GameEvent.Unhook(_roundPoststartHook);
     if (_roundFreezeEndHook != Guid.Empty) core.GameEvent.Unhook(_roundFreezeEndHook);
     if (_roundEndHook != Guid.Empty) core.GameEvent.Unhook(_roundEndHook);
     if (_warmupEndHook != Guid.Empty) core.GameEvent.Unhook(_warmupEndHook);
 
     _roundPrestartHook = Guid.Empty;
+    _roundAnnounceMatchStartHook = Guid.Empty;
     _roundStartHook = Guid.Empty;
-    _roundPoststartHook = Guid.Empty;
     _roundFreezeEndHook = Guid.Empty;
     _roundEndHook = Guid.Empty;
     _warmupEndHook = Guid.Empty;
@@ -610,11 +608,6 @@ public sealed class RoundEventHandlers
     // Announce smoke scenario last
     AnnounceSmokeScenario(bombsite, shouldSpawnSmokes, chosenScenario);
 
-    return HookResult.Continue;
-  }
-
-  private HookResult OnRoundPoststart(EventRoundPoststart @event)
-  {
     return HookResult.Continue;
   }
 

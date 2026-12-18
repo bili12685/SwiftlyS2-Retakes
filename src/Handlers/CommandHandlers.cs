@@ -1,10 +1,10 @@
 using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.Commands;
-using SwiftlyS2.Shared.Menus;
+using SwiftlyS2.Shared.Menu;
+using SwiftlyS2.Shared.Menu.Components;
 using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.Players;
 using SwiftlyS2.Shared.SchemaDefinitions;
-using SwiftlyS2.Core.Menus.OptionsBase;
 using SwiftlyS2_Retakes.Configuration;
 using SwiftlyS2_Retakes.Constants;
 using SwiftlyS2_Retakes.Interfaces;
@@ -800,26 +800,25 @@ public sealed class CommandHandlers
     var hasHalfBuy = weapons.HalfBuy.All.Count > 0 || weapons.HalfBuy.T.Count > 0 || weapons.HalfBuy.Ct.Count > 0;
     var hasFullBuy = weapons.FullBuy.All.Count > 0 || weapons.FullBuy.T.Count > 0 || weapons.FullBuy.Ct.Count > 0;
 
-    var builder = core.MenusAPI.CreateBuilder()
-      .Design.SetMenuTitle("Weapon Preferences")
-      .EnableSound();
+    var builder = core.Menu.CreateMenu("retakes.guns")
+      .WithTitle("Weapon Preferences");
 
     if (hasFullBuy)
     {
-      builder.AddOption(new SubmenuMenuOption("FullBuy", () => BuildRoundPackMenu(core, player, RoundType.FullBuy)));
+      builder.Add(new SubmenuComponent("FullBuy", session => BuildRoundPackMenu(core, session.Player, RoundType.FullBuy, session.Menu)));
     }
 
     if (hasHalfBuy)
     {
-      builder.AddOption(new SubmenuMenuOption("HalfBuy", () => BuildRoundPackMenu(core, player, RoundType.HalfBuy)));
+      builder.Add(new SubmenuComponent("HalfBuy", session => BuildRoundPackMenu(core, session.Player, RoundType.HalfBuy, session.Menu)));
     }
 
     if (hasPistols)
     {
-      builder.AddOption(new SubmenuMenuOption("Pistols", () => BuildPistolMenu(core, player)));
+      builder.Add(new SubmenuComponent("Pistols", session => BuildPistolMenu(core, session.Player, session.Menu)));
     }
 
-    core.MenusAPI.OpenMenuForPlayer(player, builder.Build());
+    builder.Build().Open(player);
   }
 
   private void Retake(ICommandContext context)
@@ -860,22 +859,19 @@ public sealed class CommandHandlers
 
   private void OpenRetakeMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player)
   {
-    var builder = core.MenusAPI.CreateBuilder()
-      .Design.SetMenuTitle("Retake")
-      .EnableSound();
+    var builder = core.Menu.CreateMenu("retakes.menu")
+      .WithTitle("Retake");
 
     if (_config.Config.Preferences.SpawnMenuEnabled)
     {
       var spawnMenuEnabled = _prefs.WantsSpawnMenu(player.SteamID);
       var spawnMenuText = spawnMenuEnabled ? "Spawn Menu: ON" : "Spawn Menu: OFF";
-      var spawnMenuToggle = new ButtonMenuOption(spawnMenuText);
-      spawnMenuToggle.Click += async (_, args) =>
+      builder.Add(new ButtonComponent(spawnMenuText, ctx =>
       {
-        _prefs.ToggleSpawnMenu(args.Player.SteamID);
-        OpenRetakeMenu(core, args.Player);
-        await ValueTask.CompletedTask;
-      };
-      builder.AddOption(spawnMenuToggle);
+        _prefs.ToggleSpawnMenu(ctx.Player.SteamID);
+        OpenRetakeMenu(core, ctx.Player);
+        return ValueTask.CompletedTask;
+      }));
     }
 
     var awpEnabled = _prefs.WantsAwp(player.SteamID);
@@ -883,47 +879,41 @@ public sealed class CommandHandlers
     var awpToggleText = !awpAuthorised
       ? "Play with AWP: no access"
       : awpEnabled ? "Play with AWP: ON" : "Play with AWP: OFF";
-    var awpToggle = new ButtonMenuOption(awpToggleText);
-    awpToggle.Click += async (_, args) =>
+    builder.Add(new ButtonComponent(awpToggleText, ctx =>
     {
       // Same rule as the !awp command: switching off is always allowed, switching
       // on is refused with an explanation when the access gate excludes the player.
-      if (!_prefs.WantsAwp(args.Player.SteamID) && !_allocation.IsAuthorisedForAwp(args.Player.SteamID))
+      if (!_prefs.WantsAwp(ctx.Player.SteamID) && !_allocation.IsAuthorisedForAwp(ctx.Player.SteamID))
       {
-        var loc = core.Translation.GetPlayerLocalizer(args.Player);
-        _messages.Chat(args.Player, loc["command.awp.no_access"]);
+        var loc = core.Translation.GetPlayerLocalizer(ctx.Player);
+        _messages.Chat(ctx.Player, loc["command.awp.no_access"]);
       }
       else
       {
-        _prefs.ToggleAwp(args.Player.SteamID);
+        _prefs.ToggleAwp(ctx.Player.SteamID);
       }
 
-      OpenRetakeMenu(core, args.Player);
-      await ValueTask.CompletedTask;
-    };
-    builder.AddOption(awpToggle);
+      OpenRetakeMenu(core, ctx.Player);
+      return ValueTask.CompletedTask;
+    }));
 
     var ssgEnabled = _prefs.WantsSsg08(player.SteamID);
     var ssgToggleText = ssgEnabled ? "Play with SSG08: ON" : "Play with SSG08: OFF";
-    var ssgToggle = new ButtonMenuOption(ssgToggleText);
-    ssgToggle.Click += async (_, args) =>
+    builder.Add(new ButtonComponent(ssgToggleText, ctx =>
     {
-      _prefs.ToggleSsg08(args.Player.SteamID);
-      OpenRetakeMenu(core, args.Player);
-      await ValueTask.CompletedTask;
-    };
-    builder.AddOption(ssgToggle);
+      _prefs.ToggleSsg08(ctx.Player.SteamID);
+      OpenRetakeMenu(core, ctx.Player);
+      return ValueTask.CompletedTask;
+    }));
 
     var ssgHalfEnabled = _prefs.WantsSsg08HalfBuy(player.SteamID);
     var ssgHalfToggleText = ssgHalfEnabled ? "Play with SSG08 on half-buy: ON" : "Play with SSG08 on half-buy: OFF";
-    var ssgHalfToggle = new ButtonMenuOption(ssgHalfToggleText);
-    ssgHalfToggle.Click += async (_, args) =>
+    builder.Add(new ButtonComponent(ssgHalfToggleText, ctx =>
     {
-      _prefs.ToggleSsg08HalfBuy(args.Player.SteamID);
-      OpenRetakeMenu(core, args.Player);
-      await ValueTask.CompletedTask;
-    };
-    builder.AddOption(ssgHalfToggle);
+      _prefs.ToggleSsg08HalfBuy(ctx.Player.SteamID);
+      OpenRetakeMenu(core, ctx.Player);
+      return ValueTask.CompletedTask;
+    }));
 
     var requiredFlag = (_config.Config.Allocation.AwpPriorityFlag ?? string.Empty).Trim();
     var pct = Math.Clamp(_config.Config.Allocation.AwpPriorityPct, 0, 100);
@@ -943,48 +933,45 @@ public sealed class CommandHandlers
       {
         var prioEnabled = _prefs.WantsAwpPriority(player.SteamID);
         var prioText = prioEnabled ? $"AWP priority ({pct}%): ON" : $"AWP priority ({pct}%): OFF";
-        var prioToggle = new ButtonMenuOption(prioText);
-        prioToggle.Click += async (_, args) =>
+        builder.Add(new ButtonComponent(prioText, ctx =>
         {
-          _prefs.ToggleAwpPriority(args.Player.SteamID);
-          OpenRetakeMenu(core, args.Player);
-          await ValueTask.CompletedTask;
-        };
-        builder.AddOption(prioToggle);
+          _prefs.ToggleAwpPriority(ctx.Player.SteamID);
+          OpenRetakeMenu(core, ctx.Player);
+          return ValueTask.CompletedTask;
+        }));
       }
     }
 
-    core.MenusAPI.OpenMenuForPlayer(player, builder.Build());
+    builder.Build().Open(player);
   }
 
-  private IMenuAPI BuildSpawnSelectionMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player)
+  private IMenu BuildSpawnSelectionMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player)
   {
-    var tMenu = new SubmenuMenuOption("T spawns", () => BuildSpawnTeamMenu(core, player, isCt: false));
-    var ctMenu = new SubmenuMenuOption("CT spawns", () => BuildSpawnTeamMenu(core, player, isCt: true));
-
-    return core.MenusAPI.CreateBuilder()
-      .Design.SetMenuTitle("Spawn selection")
-      .EnableSound()
-      .AddOption(tMenu)
-      .AddOption(ctMenu)
+    return core.Menu.CreateMenu("retakes.spawns.select")
+      .WithTitle("Spawn selection")
+      .Add(new SubmenuComponent("T spawns", session => BuildSpawnTeamMenu(core, session.Player, isCt: false, session.Menu)))
+      .Add(new SubmenuComponent("CT spawns", session => BuildSpawnTeamMenu(core, session.Player, isCt: true, session.Menu)))
       .Build();
   }
 
-  private IMenuAPI BuildSpawnTeamMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player, bool isCt)
+  private IMenu BuildSpawnTeamMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player, bool isCt, IMenu? parent = null)
   {
     var teamName = isCt ? "CT" : "T";
-    var a = new SubmenuMenuOption("Bombsite A", () => BuildSpawnListMenu(core, player, isCt, Bombsite.A));
-    var b = new SubmenuMenuOption("Bombsite B", () => BuildSpawnListMenu(core, player, isCt, Bombsite.B));
+    var builder = core.Menu.CreateMenu("retakes.spawns.team")
+      .WithTitle($"{teamName} spawn selection");
 
-    return core.MenusAPI.CreateBuilder()
-      .Design.SetMenuTitle($"{teamName} spawn selection")
-      .EnableSound()
-      .AddOption(a)
-      .AddOption(b)
+    if (parent is not null)
+    {
+      builder.WithParent(parent);
+    }
+
+    return builder
+      .Add(new SubmenuComponent("Bombsite A", session => BuildSpawnListMenu(core, session.Player, isCt, Bombsite.A, session.Menu)))
+      .Add(new SubmenuComponent("Bombsite B", session => BuildSpawnListMenu(core, session.Player, isCt, Bombsite.B, session.Menu)))
       .Build();
   }
 
-  private IMenuAPI BuildSpawnListMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player, bool isCt, Bombsite bombsite)
+  private IMenu BuildSpawnListMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player, bool isCt, Bombsite bombsite, IMenu? parent = null)
   {
     var team = isCt ? Team.CT : Team.T;
     var spawns = _mapConfig.Spawns
@@ -995,74 +982,74 @@ public sealed class CommandHandlers
     var selected = _prefs.GetPreferredSpawn(player.SteamID, isCt, bombsite);
     var selectedText = selected.HasValue ? selected.Value.ToString() : "Random";
 
-    var builder = core.MenusAPI.CreateBuilder()
-      .Design.SetMenuTitle($"{team} {bombsite} (Selected: {selectedText})")
-      .EnableSound();
+    var builder = core.Menu.CreateMenu("retakes.spawns.list")
+      .WithTitle($"{team} {bombsite} (Selected: {selectedText})");
+
+    if (parent is not null)
+    {
+      builder.WithParent(parent);
+    }
 
     foreach (var s in spawns)
     {
       var label = string.IsNullOrWhiteSpace(s.Name) ? $"#{s.Id}" : $"#{s.Id} - {s.Name}";
-      var opt = new ButtonMenuOption(label);
-      opt.Click += async (_, args) =>
+      builder.Add(new ButtonComponent(label, ctx =>
       {
-        _prefs.SetPreferredSpawn(args.Player.SteamID, isCt, bombsite, s.Id);
-        core.MenusAPI.OpenMenuForPlayer(args.Player, BuildSpawnListMenu(core, args.Player, isCt, bombsite));
-        await ValueTask.CompletedTask;
-      };
-      builder.AddOption(opt);
+        _prefs.SetPreferredSpawn(ctx.Player.SteamID, isCt, bombsite, s.Id);
+        BuildSpawnListMenu(core, ctx.Player, isCt, bombsite, parent).Open(ctx.Player);
+        return ValueTask.CompletedTask;
+      }));
     }
 
-    var clear = new ButtonMenuOption("Clear (random)");
-    clear.Click += async (_, args) =>
+    builder.Add(new ButtonComponent("Clear (random)", ctx =>
     {
-      _prefs.SetPreferredSpawn(args.Player.SteamID, isCt, bombsite, null);
-      core.MenusAPI.OpenMenuForPlayer(args.Player, BuildSpawnListMenu(core, args.Player, isCt, bombsite));
-      await ValueTask.CompletedTask;
-    };
-    builder.AddOption(clear);
+      _prefs.SetPreferredSpawn(ctx.Player.SteamID, isCt, bombsite, null);
+      BuildSpawnListMenu(core, ctx.Player, isCt, bombsite, parent).Open(ctx.Player);
+      return ValueTask.CompletedTask;
+    }));
 
     return builder.Build();
   }
 
-  private IMenuAPI BuildPistolMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player)
+  private IMenu BuildPistolMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player, IMenu? parent = null)
   {
     var isCt = (Team)player.Controller.TeamNum == Team.CT;
     var selected = _prefs.GetPistolPrimary(player.SteamID, isCt);
     var defaultWeapon = ResolveDefaultWeapon(RoundType.Pistol, isCt, isPrimary: true);
     var selectedText = SelectedOrFallback(selected, defaultWeapon);
 
-    var builder = core.MenusAPI.CreateBuilder()
-      .Design.SetMenuTitle($"Pistols: Primary {selectedText}")
-      .EnableSound();
+    var builder = core.Menu.CreateMenu("retakes.guns.pistols")
+      .WithTitle($"Pistols: Primary {selectedText}");
+
+    if (parent is not null)
+    {
+      builder.WithParent(parent);
+    }
 
     foreach (var w in _config.Config.Weapons.GetPistols(isCt))
     {
-      var opt = new ButtonMenuOption(WeaponDisplayName(w));
-      opt.Click += async (_, args) =>
+      builder.Add(new ButtonComponent(WeaponDisplayName(w), async ctx =>
       {
-        var ct = (Team)args.Player.Controller.TeamNum == Team.CT;
-        _prefs.SetPistolPrimary(args.Player.SteamID, ct, w);
+        var ct = (Team)ctx.Player.Controller.TeamNum == Team.CT;
+        _prefs.SetPistolPrimary(ctx.Player.SteamID, ct, w);
         if (_allocation.InstantSwapEnabled && _allocation.CurrentRoundType == RoundType.Pistol)
-          await ReplaceWeaponInSlotAsync(args.Player, w, isPistolSlot: true);
-        core.MenusAPI.OpenMenuForPlayer(args.Player, BuildPistolMenu(core, args.Player));
-      };
-      builder.AddOption(opt);
+          await ReplaceWeaponInSlotAsync(ctx.Player, w, isPistolSlot: true);
+        BuildPistolMenu(core, ctx.Player, parent).Open(ctx.Player);
+      }));
     }
 
-    var clear = new ButtonMenuOption(DefaultLabel(defaultWeapon));
-    clear.Click += async (_, args) =>
+    builder.Add(new ButtonComponent(DefaultLabel(defaultWeapon), ctx =>
     {
-      var ct = (Team)args.Player.Controller.TeamNum == Team.CT;
-      _prefs.SetPistolPrimary(args.Player.SteamID, ct, null);
-      core.MenusAPI.OpenMenuForPlayer(args.Player, BuildPistolMenu(core, args.Player));
-      await ValueTask.CompletedTask;
-    };
-    builder.AddOption(clear);
+      var ct = (Team)ctx.Player.Controller.TeamNum == Team.CT;
+      _prefs.SetPistolPrimary(ctx.Player.SteamID, ct, null);
+      BuildPistolMenu(core, ctx.Player, parent).Open(ctx.Player);
+      return ValueTask.CompletedTask;
+    }));
 
     return builder.Build();
   }
 
-  private IMenuAPI BuildRoundPackMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player, RoundType roundType)
+  private IMenu BuildRoundPackMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player, RoundType roundType, IMenu? parent = null)
   {
     var isCt = (Team)player.Controller.TeamNum == Team.CT;
     var pack = roundType == RoundType.FullBuy
@@ -1074,73 +1061,76 @@ public sealed class CommandHandlers
     var primaryText = SelectedOrFallback(pack.Primary, defaultPrimary);
     var secondaryText = SelectedOrFallback(pack.Secondary, defaultSecondary);
 
-    var primary = new SubmenuMenuOption($"Primary: {primaryText}", () => BuildPackSlotMenu(core, player, roundType, isPrimary: true));
-    var secondary = new SubmenuMenuOption($"Secondary: {secondaryText}", () => BuildPackSlotMenu(core, player, roundType, isPrimary: false));
+    var builder = core.Menu.CreateMenu("retakes.guns.pack")
+      .WithTitle(PackTitle(roundType, pack.Primary, pack.Secondary, defaultPrimary, defaultSecondary));
 
-    return core.MenusAPI.CreateBuilder()
-      .Design.SetMenuTitle(PackTitle(roundType, pack.Primary, pack.Secondary, defaultPrimary, defaultSecondary))
-      .EnableSound()
-      .AddOption(primary)
-      .AddOption(secondary)
+    if (parent is not null)
+    {
+      builder.WithParent(parent);
+    }
+
+    return builder
+      .Add(new SubmenuComponent($"Primary: {primaryText}", session => BuildPackSlotMenu(core, session.Player, roundType, isPrimary: true, session.Menu)))
+      .Add(new SubmenuComponent($"Secondary: {secondaryText}", session => BuildPackSlotMenu(core, session.Player, roundType, isPrimary: false, session.Menu)))
       .Build();
   }
 
-  private IMenuAPI BuildPackSlotMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player, RoundType roundType, bool isPrimary)
+  private IMenu BuildPackSlotMenu(ISwiftlyCore core, SwiftlyS2.Shared.Players.IPlayer player, RoundType roundType, bool isPrimary, IMenu? parent = null)
   {
     var isCt = (Team)player.Controller.TeamNum == Team.CT;
     var title = isPrimary ? "Primary" : "Secondary";
 
     var list = GetAllowedWeaponsForMenu(roundType, isCt, isPrimary);
 
-    var builder = core.MenusAPI.CreateBuilder()
-      .Design.SetMenuTitle($"{roundType} {title}")
-      .EnableSound();
+    var builder = core.Menu.CreateMenu("retakes.guns.slot")
+      .WithTitle($"{roundType} {title}");
+
+    if (parent is not null)
+    {
+      builder.WithParent(parent);
+    }
 
     foreach (var w in list)
     {
-      var opt = new ButtonMenuOption(WeaponDisplayName(w));
-      opt.Click += async (_, args) =>
+      builder.Add(new ButtonComponent(WeaponDisplayName(w), async ctx =>
       {
-        var ct = (Team)args.Player.Controller.TeamNum == Team.CT;
+        var ct = (Team)ctx.Player.Controller.TeamNum == Team.CT;
         if (roundType == RoundType.FullBuy)
         {
-          if (isPrimary) _prefs.SetFullBuyPrimary(args.Player.SteamID, ct, w);
-          else _prefs.SetFullBuySecondary(args.Player.SteamID, ct, w);
+          if (isPrimary) _prefs.SetFullBuyPrimary(ctx.Player.SteamID, ct, w);
+          else _prefs.SetFullBuySecondary(ctx.Player.SteamID, ct, w);
         }
         else
         {
-          if (isPrimary) _prefs.SetHalfBuyPrimary(args.Player.SteamID, ct, w);
-          else _prefs.SetHalfBuySecondary(args.Player.SteamID, ct, w);
+          if (isPrimary) _prefs.SetHalfBuyPrimary(ctx.Player.SteamID, ct, w);
+          else _prefs.SetHalfBuySecondary(ctx.Player.SteamID, ct, w);
         }
 
         if (_allocation.InstantSwapEnabled && _allocation.CurrentRoundType == roundType)
-          await ReplaceWeaponInSlotAsync(args.Player, w, isPistolSlot: !isPrimary);
+          await ReplaceWeaponInSlotAsync(ctx.Player, w, isPistolSlot: !isPrimary);
 
-        core.MenusAPI.OpenMenuForPlayer(args.Player, BuildRoundPackMenu(core, args.Player, roundType));
-      };
-      builder.AddOption(opt);
+        BuildRoundPackMenu(core, ctx.Player, roundType, parent?.Parent).Open(ctx.Player);
+      }));
     }
 
     var defaultWeapon = ResolveDefaultWeapon(roundType, isCt, isPrimary);
-    var clear = new ButtonMenuOption(DefaultLabel(defaultWeapon));
-    clear.Click += async (_, args) =>
+    builder.Add(new ButtonComponent(DefaultLabel(defaultWeapon), ctx =>
     {
-      var ct = (Team)args.Player.Controller.TeamNum == Team.CT;
+      var ct = (Team)ctx.Player.Controller.TeamNum == Team.CT;
       if (roundType == RoundType.FullBuy)
       {
-        if (isPrimary) _prefs.SetFullBuyPrimary(args.Player.SteamID, ct, null);
-        else _prefs.SetFullBuySecondary(args.Player.SteamID, ct, null);
+        if (isPrimary) _prefs.SetFullBuyPrimary(ctx.Player.SteamID, ct, null);
+        else _prefs.SetFullBuySecondary(ctx.Player.SteamID, ct, null);
       }
       else
       {
-        if (isPrimary) _prefs.SetHalfBuyPrimary(args.Player.SteamID, ct, null);
-        else _prefs.SetHalfBuySecondary(args.Player.SteamID, ct, null);
+        if (isPrimary) _prefs.SetHalfBuyPrimary(ctx.Player.SteamID, ct, null);
+        else _prefs.SetHalfBuySecondary(ctx.Player.SteamID, ct, null);
       }
 
-      core.MenusAPI.OpenMenuForPlayer(args.Player, BuildRoundPackMenu(core, args.Player, roundType));
-      await ValueTask.CompletedTask;
-    };
-    builder.AddOption(clear);
+      BuildRoundPackMenu(core, ctx.Player, roundType, parent?.Parent).Open(ctx.Player);
+      return ValueTask.CompletedTask;
+    }));
 
     return builder.Build();
   }

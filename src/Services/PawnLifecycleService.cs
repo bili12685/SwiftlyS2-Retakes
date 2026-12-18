@@ -13,6 +13,7 @@ public sealed class PawnLifecycleService : IPawnLifecycleService
   public void OnRoundPrestart()
   {
     _roundToken++;
+    _pendingBySlot.Clear();
   }
 
   public void Reset()
@@ -64,12 +65,15 @@ public sealed class PawnLifecycleService : IPawnLifecycleService
       return;
     }
 
-    var toRun = list.Where(x => x.RoundToken == _roundToken).ToList();
+    var token = _roundToken;
     _pendingBySlot.Remove(slot);
 
-    foreach (var pending in toRun)
+    foreach (var pending in list)
     {
-      pending.Action(player);
+      if (pending.RoundToken == token)
+      {
+        pending.Action(player);
+      }
     }
   }
 }

@@ -59,6 +59,9 @@ public partial class SwiftlyS2_Retakes : BasePlugin
     private PlayerEventHandlers? _playerEventHandlers;
     private CommandHandlers? _commandHandlers;
 
+    private CancellationTokenSource? _mapLoadConvarCts;
+    private CancellationTokenSource? _loadConvarCts;
+
     public SwiftlyS2_Retakes(ISwiftlyCore core) : base(core)
     {
         InitializeServices();
@@ -196,10 +199,12 @@ public partial class SwiftlyS2_Retakes : BasePlugin
 
             // Apply immediately and then with a short delay for reliability
             _config!.ApplyToConvars(false);
-            Core.Scheduler.DelayBySeconds(0.5f, () =>
-        {
-            _config!.ApplyToConvars(false);
-        });
+            _mapLoadConvarCts?.Cancel();
+            _mapLoadConvarCts?.Dispose();
+            _mapLoadConvarCts = Core.Scheduler.DelayBySeconds(0.5f, () =>
+            {
+                _config?.ApplyToConvars(false);
+            });
         });
 
         // Register handlers
@@ -214,7 +219,9 @@ public partial class SwiftlyS2_Retakes : BasePlugin
         _config.ApplyToConvars(false);
         _buyMenu.Initialize();
 
-        Core.Scheduler.DelayBySeconds(1.0f, () =>
+        _loadConvarCts?.Cancel();
+        _loadConvarCts?.Dispose();
+        _loadConvarCts = Core.Scheduler.DelayBySeconds(1.0f, () =>
         {
             _config?.ApplyToConvars(false);
         });
@@ -244,6 +251,14 @@ public partial class SwiftlyS2_Retakes : BasePlugin
 
     public override void Unload()
     {
+        _mapLoadConvarCts?.Cancel();
+        _mapLoadConvarCts?.Dispose();
+        _mapLoadConvarCts = null;
+
+        _loadConvarCts?.Cancel();
+        _loadConvarCts?.Dispose();
+        _loadConvarCts = null;
+
         if (_mapEventHandlers is not null) _mapEventHandlers.Unregister(Core);
         if (_instantBomb is not null) _instantBomb.Unregister();
         if (_antiTeamFlash is not null) _antiTeamFlash.Unregister();

@@ -1,9 +1,9 @@
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
-using SwiftlyS2.Shared.Menus;
+using SwiftlyS2.Shared.Menu;
+using SwiftlyS2.Shared.Menu.Components;
 using SwiftlyS2.Shared.Natives;
 using SwiftlyS2.Shared.Players;
-using SwiftlyS2.Core.Menus.OptionsBase;
 using SwiftlyS2_Retakes.Models;
 using SwiftlyS2_Retakes.Interfaces;
 using SwiftlyS2_Retakes.Utils;
@@ -24,7 +24,7 @@ public sealed class SpawnManager : ISpawnManager
   private ulong? _assignedPlanterSteamId;
   private Spawn? _assignedPlanterSpawn;
 
-  private readonly Dictionary<ulong, IMenuAPI> _openSpawnMenuBySteamId = new();
+  private readonly Dictionary<ulong, IMenu> _openSpawnMenuBySteamId = new();
 
   public SpawnManager(ISwiftlyCore core, IPawnLifecycleService pawnLifecycle, Random random, IPlayerPreferencesService prefs)
   {
@@ -243,7 +243,7 @@ public sealed class SpawnManager : ISpawnManager
 
       try
       {
-        _core.MenusAPI.CloseMenuForPlayer(player, menu);
+        menu.Close(player);
       }
       catch
       {
@@ -283,44 +283,46 @@ public sealed class SpawnManager : ISpawnManager
       _pawnLifecycle.WhenPawnReady(player, _ =>
       {
         var menu = BuildCtSpawnMenu(bombsite, spawns);
-
-        _openSpawnMenuBySteamId[player.SteamID] = menu;
-        _core.MenusAPI.OpenMenuForPlayer(player, menu, (p, closedMenu) =>
+        menu.Closed += session =>
         {
+          var p = session.Player;
           if (p is null || !p.IsValid) return;
-          if (_openSpawnMenuBySteamId.TryGetValue(p.SteamID, out var tracked) && ReferenceEquals(tracked, closedMenu))
+          if (_openSpawnMenuBySteamId.TryGetValue(p.SteamID, out var tracked) && ReferenceEquals(tracked, menu))
           {
             _openSpawnMenuBySteamId.Remove(p.SteamID);
           }
-        });
+        };
+
+        _openSpawnMenuBySteamId[player.SteamID] = menu;
+        menu.Open(player);
       });
     }
   }
 
-  private IMenuAPI BuildCtSpawnMenu(Bombsite bombsite, List<Spawn> spawns)
+  private IMenu BuildCtSpawnMenu(Bombsite bombsite, List<Spawn> spawns)
   {
-    var builder = _core.MenusAPI.CreateBuilder()
-      .Design.SetMenuTitle("Spawn Menu")
-      .EnableSound();
+    var builder = _core.Menu.CreateMenu("retakes.spawns")
+      .WithTitle("Spawn Menu");
 
     foreach (var s in spawns)
     {
       var label = string.IsNullOrWhiteSpace(s.Name) ? $"#{s.Id}" : $"#{s.Id} - {s.Name}";
-      var opt = new ButtonMenuOption(label);
-      opt.Click += async (_, args) =>
+      builder.Add(new ButtonComponent(label, ctx =>
       {
-        var pawn = args.Player.Pawn;
+        var pawn = ctx.Player.Pawn;
         if (pawn is not null && pawn.IsValid)
         {
           pawn.Teleport(s.Position, s.Angle, Vector.Zero);
         }
         else
         {
-          _pawnLifecycle.WhenPawnReady(args.Player, p => p.Teleport(s.Position, s.Angle, Vector.Zero));
+          _pawnLifecycle.WhenPawnReady(ctx.Player, p => p.Teleport(s.Position, s.Angle, Vector.Zero));
         }
-        await ValueTask.CompletedTask;
-      };
-      builder.AddOption(opt);
+        return ValueTask.CompletedTask;
+      })
+      {
+        CloseOnSelect = false
+      });
     }
 
     return builder.Build();
