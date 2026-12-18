@@ -1,4 +1,5 @@
 using SwiftlyS2.Shared;
+using SwiftlyS2.Shared.Convars;
 using SwiftlyS2_Retakes.Configuration;
 
 namespace SwiftlyS2_Retakes.Services;
@@ -9,6 +10,10 @@ namespace SwiftlyS2_Retakes.Services;
 public sealed class ConVarApplicator
 {
   private readonly ISwiftlyCore _core;
+  private readonly Dictionary<string, IConVar<bool>> _boolConVars = new(StringComparer.Ordinal);
+  private readonly Dictionary<string, IConVar<int>> _intConVars = new(StringComparer.Ordinal);
+  private readonly Dictionary<string, IConVar<float>> _floatConVars = new(StringComparer.Ordinal);
+  private readonly Dictionary<string, IConVar<string>> _stringConVars = new(StringComparer.Ordinal);
 
   public ConVarApplicator(ISwiftlyCore core)
   {
@@ -93,9 +98,7 @@ public sealed class ConVarApplicator
     ApplyBool("retakes_damage_report_enabled", config.DamageReport.Enabled);
 
     // Apply C4 enforcement
-    var autoPlant = _core.ConVar.Find<bool>("retakes_auto_plant")?.Value ?? false;
-    var enforceNoC4 = _core.ConVar.Find<bool>("retakes_enforce_no_c4")?.Value ?? false;
-    if (autoPlant && enforceNoC4)
+    if (config.Bomb.AutoPlant && config.Bomb.EnforceNoC4)
     {
       _core.Engine.ExecuteCommand("mp_give_player_c4 0");
     }
@@ -107,29 +110,45 @@ public sealed class ConVarApplicator
 
   public void ApplyBool(string name, bool value)
   {
-    var cv = _core.ConVar.Find<bool>(name);
-    if (cv is null) return;
+    if (!_boolConVars.TryGetValue(name, out var cv))
+    {
+      cv = _core.ConVar.Find<bool>(name);
+      if (cv is null) return;
+      _boolConVars[name] = cv;
+    }
     cv.Value = value;
   }
 
   public void ApplyInt(string name, int value)
   {
-    var cv = _core.ConVar.Find<int>(name);
-    if (cv is null) return;
+    if (!_intConVars.TryGetValue(name, out var cv))
+    {
+      cv = _core.ConVar.Find<int>(name);
+      if (cv is null) return;
+      _intConVars[name] = cv;
+    }
     cv.Value = value;
   }
 
   public void ApplyFloat(string name, float value)
   {
-    var cv = _core.ConVar.Find<float>(name);
-    if (cv is null) return;
+    if (!_floatConVars.TryGetValue(name, out var cv))
+    {
+      cv = _core.ConVar.Find<float>(name);
+      if (cv is null) return;
+      _floatConVars[name] = cv;
+    }
     cv.Value = value;
   }
 
   public void ApplyString(string name, string value)
   {
-    var cv = _core.ConVar.Find<string>(name);
-    if (cv is null) return;
+    if (!_stringConVars.TryGetValue(name, out var cv))
+    {
+      cv = _core.ConVar.Find<string>(name);
+      if (cv is null) return;
+      _stringConVars[name] = cv;
+    }
     cv.Value = value;
   }
 }

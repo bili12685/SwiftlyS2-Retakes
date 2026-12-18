@@ -67,10 +67,17 @@ public sealed class RetakesConfigService : IRetakesConfigService
     _cfgGenerator = new RetakesCfgGenerator(core, logger);
 
     _path = _core.Configuration.GetConfigPath(ConfigFileName);
-    TrySanitizeConfigJsonFile();
+    var existedBeforeInit = File.Exists(_path);
+    if (existedBeforeInit)
+    {
+      TrySanitizeConfigJsonFile();
+    }
 
     _core.Configuration.InitializeJsonWithModel<RetakesConfig>(ConfigFileName, SectionName);
-    TrySanitizeConfigJsonFile();
+    if (!existedBeforeInit)
+    {
+      TrySanitizeConfigJsonFile();
+    }
 
     _core.Configuration.Configure(builder =>
     {
@@ -162,11 +169,7 @@ public sealed class RetakesConfigService : IRetakesConfigService
         _logger.LogPluginWarning("Retakes: config.json was not found after initialization. Expected at {Path}", _path);
       }
 
-      EnsureTeamBalanceConfigPresent();
-      EnsureSmokeScenariosConfigPresent();
-      EnsureSoloBotConfigPresent();
-      EnsureAfkManagerConfigPresent();
-      EnsureWeaponDefaultsConfigPresent();
+      EnsureMissingSectionsPresent();
       WarnAboutDuplicateWeaponLists();
       ApplyLoggingToggles(Config.Server);
     }
@@ -207,329 +210,165 @@ public sealed class RetakesConfigService : IRetakesConfigService
       path, team, duplicates.Count, string.Join(", ", duplicates), team);
   }
 
-  private void EnsureTeamBalanceConfigPresent()
+  private static readonly JsonDocumentOptions JsonParseOptions = new()
+  {
+    CommentHandling = JsonCommentHandling.Skip,
+    AllowTrailingCommas = true,
+  };
+
+  private void EnsureMissingSectionsPresent()
   {
     try
     {
-      if (!File.Exists(_path))
-      {
-        return;
-      }
+      if (!File.Exists(_path)) return;
 
       var text = File.ReadAllText(_path);
-      if (string.IsNullOrWhiteSpace(text))
-      {
-        return;
-      }
+      if (string.IsNullOrWhiteSpace(text)) return;
 
-      var rootNode = JsonNode.Parse(text);
-      if (rootNode is not JsonObject rootObj)
-      {
-        return;
-      }
+      var rootNode = JsonNode.Parse(text, nodeOptions: null, documentOptions: JsonParseOptions);
+      if (rootNode is not JsonObject rootObj) return;
+
+      var changed = false;
 
       // Ensure we never keep colon-delimited keys alongside nested objects.
-      ConfigSanitizer.SanitizeColonDelimitedKeys(rootObj);
-      ConfigSanitizer.SanitizeCaseInsensitiveDuplicateKeys(rootObj);
+      changed |= ConfigSanitizer.SanitizeColonDelimitedKeys(rootObj);
+      changed |= ConfigSanitizer.SanitizeCaseInsensitiveDuplicateKeys(rootObj);
 
       if (rootObj[SectionName] is not JsonObject sectionObj)
       {
         sectionObj = new JsonObject();
         rootObj[SectionName] = sectionObj;
+        changed = true;
       }
 
-      var teamBalanceKey = sectionObj.ContainsKey("TeamBalance") ? "TeamBalance"
-        : sectionObj.ContainsKey("teamBalance") ? "teamBalance"
-        : "TeamBalance";
+      // TeamBalance
+      var teamBalanceObj = EnsureChildObject(sectionObj, "TeamBalance", "teamBalance", ref changed);
+      changed |= EnsureBoolField(teamBalanceObj, "Enabled", "enabled", Config.TeamBalance.Enabled);
+      changed |= EnsureFloatField(teamBalanceObj, "TerroristRatio", "terroristRatio", Config.TeamBalance.TerroristRatio);
+      changed |= EnsureBoolField(teamBalanceObj, "ForceEvenWhenPlayersMod10", "forceEvenWhenPlayersMod10", Config.TeamBalance.ForceEvenWhenPlayersMod10);
+      changed |= EnsureBoolField(teamBalanceObj, "IncludeBots", "includeBots", Config.TeamBalance.IncludeBots);
+      changed |= EnsureBoolField(teamBalanceObj, "SkillBasedEnabled", "skillBasedEnabled", Config.TeamBalance.SkillBasedEnabled);
+      changed |= EnsureBoolField(teamBalanceObj, "ScrambleEnabled", "scrambleEnabled", Config.TeamBalance.ScrambleEnabled);
+      changed |= EnsureIntField(teamBalanceObj, "RoundsToScramble", "roundsToScramble", Config.TeamBalance.RoundsToScramble);
 
-      if (sectionObj[teamBalanceKey] is not JsonObject teamBalanceObj)
-      {
-        teamBalanceObj = new JsonObject();
-        sectionObj[teamBalanceKey] = teamBalanceObj;
-      }
+      // SmokeScenarios
+      var smokeScenariosObj = EnsureChildObject(sectionObj, "SmokeScenarios", "smokeScenarios", ref changed);
+      changed |= EnsureBoolField(smokeScenariosObj, "Enabled", "enabled", Config.SmokeScenarios.Enabled);
+      changed |= EnsureBoolField(smokeScenariosObj, "RandomRoundsEnabled", "randomRoundsEnabled", Config.SmokeScenarios.RandomRoundsEnabled);
+      changed |= EnsureFloatField(smokeScenariosObj, "RandomRoundChance", "randomRoundChance", Config.SmokeScenarios.RandomRoundChance);
 
-      string Key(string pascal, string camel) => teamBalanceObj.ContainsKey(pascal) ? pascal : teamBalanceObj.ContainsKey(camel) ? camel : pascal;
+      // SoloBot
+      var soloBotObj = EnsureChildObject(sectionObj, "SoloBot", "soloBot", ref changed);
+      changed |= EnsureBoolField(soloBotObj, "Enabled", "enabled", Config.SoloBot.Enabled);
+      changed |= EnsureIntField(soloBotObj, "Difficulty", "difficulty", Config.SoloBot.Difficulty);
 
-      if (teamBalanceObj[Key("Enabled", "enabled")] is null) teamBalanceObj[Key("Enabled", "enabled")] = Config.TeamBalance.Enabled;
-      if (teamBalanceObj[Key("TerroristRatio", "terroristRatio")] is null) teamBalanceObj[Key("TerroristRatio", "terroristRatio")] = Config.TeamBalance.TerroristRatio;
-      if (teamBalanceObj[Key("ForceEvenWhenPlayersMod10", "forceEvenWhenPlayersMod10")] is null) teamBalanceObj[Key("ForceEvenWhenPlayersMod10", "forceEvenWhenPlayersMod10")] = Config.TeamBalance.ForceEvenWhenPlayersMod10;
-      if (teamBalanceObj[Key("IncludeBots", "includeBots")] is null) teamBalanceObj[Key("IncludeBots", "includeBots")] = Config.TeamBalance.IncludeBots;
-      if (teamBalanceObj[Key("SkillBasedEnabled", "skillBasedEnabled")] is null) teamBalanceObj[Key("SkillBasedEnabled", "skillBasedEnabled")] = Config.TeamBalance.SkillBasedEnabled;
+      // AfkManager
+      var afkManagerObj = EnsureChildObject(sectionObj, "AfkManager", "afkManager", ref changed);
+      changed |= EnsureBoolField(afkManagerObj, "Enabled", "enabled", Config.AfkManager.Enabled);
+      changed |= EnsureIntField(afkManagerObj, "IdleSecondsBeforeSpectator", "idleSecondsBeforeSpectator", Config.AfkManager.IdleSecondsBeforeSpectator);
+      changed |= EnsureIntField(afkManagerObj, "SpectatorSecondsBeforeKick", "spectatorSecondsBeforeKick", Config.AfkManager.SpectatorSecondsBeforeKick);
+      changed |= EnsureFloatField(afkManagerObj, "MovementDistanceThreshold", "movementDistanceThreshold", Config.AfkManager.MovementDistanceThreshold);
+      changed |= EnsureIntField(afkManagerObj, "CheckIntervalSeconds", "checkIntervalSeconds", Config.AfkManager.CheckIntervalSeconds);
+      changed |= EnsureNullableStringField(afkManagerObj, "KickReason", "kickReason", Config.AfkManager.KickReason);
 
-      if (teamBalanceObj[Key("ScrambleEnabled", "scrambleEnabled")] is null) teamBalanceObj[Key("ScrambleEnabled", "scrambleEnabled")] = Config.TeamBalance.ScrambleEnabled;
-      if (teamBalanceObj[Key("RoundsToScramble", "roundsToScramble")] is null) teamBalanceObj[Key("RoundsToScramble", "roundsToScramble")] = Config.TeamBalance.RoundsToScramble;
+      // Weapons.Defaults
+      var weaponsObj = EnsureChildObject(sectionObj, "Weapons", "weapons", ref changed);
+      var defaultsObj = EnsureChildObject(weaponsObj, "Defaults", "defaults", ref changed);
+      changed |= EnsureDefaultRoundLoadout(defaultsObj, "Pistol", "pistol", Config.Weapons.Defaults.Pistol);
+      changed |= EnsureDefaultRoundLoadout(defaultsObj, "HalfBuy", "halfBuy", Config.Weapons.Defaults.HalfBuy);
+      changed |= EnsureDefaultRoundLoadout(defaultsObj, "FullBuy", "fullBuy", Config.Weapons.Defaults.FullBuy);
+
+      if (!changed) return;
 
       var updated = rootObj.ToJsonString(JsonOptions);
       File.WriteAllText(_path, updated);
     }
     catch (Exception ex)
     {
-      _logger.LogPluginWarning(ex, "Retakes: failed to ensure TeamBalance exists in config.json");
+      _logger.LogPluginWarning(ex, "Retakes: failed to ensure config sections exist in config.json");
     }
   }
 
-  private void EnsureSmokeScenariosConfigPresent()
+  private static JsonObject EnsureChildObject(JsonObject parent, string pascalName, string camelName, ref bool changed)
   {
-    try
-    {
-      if (!File.Exists(_path))
-      {
-        return;
-      }
-
-      var text = File.ReadAllText(_path);
-      if (string.IsNullOrWhiteSpace(text))
-      {
-        return;
-      }
-
-      var rootNode = JsonNode.Parse(text);
-      if (rootNode is not JsonObject rootObj)
-      {
-        return;
-      }
-
-      ConfigSanitizer.SanitizeColonDelimitedKeys(rootObj);
-      ConfigSanitizer.SanitizeCaseInsensitiveDuplicateKeys(rootObj);
-
-      if (rootObj[SectionName] is not JsonObject sectionObj)
-      {
-        sectionObj = new JsonObject();
-        rootObj[SectionName] = sectionObj;
-      }
-
-      var smokeScenariosKey = sectionObj.ContainsKey("SmokeScenarios") ? "SmokeScenarios"
-        : sectionObj.ContainsKey("smokeScenarios") ? "smokeScenarios"
-        : "SmokeScenarios";
-
-      if (sectionObj[smokeScenariosKey] is not JsonObject smokeScenariosObj)
-      {
-        smokeScenariosObj = new JsonObject();
-        sectionObj[smokeScenariosKey] = smokeScenariosObj;
-      }
-
-      string Key(string pascal, string camel) => smokeScenariosObj.ContainsKey(pascal) ? pascal : smokeScenariosObj.ContainsKey(camel) ? camel : pascal;
-
-      if (smokeScenariosObj[Key("Enabled", "enabled")] is null) smokeScenariosObj[Key("Enabled", "enabled")] = Config.SmokeScenarios.Enabled;
-      if (smokeScenariosObj[Key("RandomRoundsEnabled", "randomRoundsEnabled")] is null) smokeScenariosObj[Key("RandomRoundsEnabled", "randomRoundsEnabled")] = Config.SmokeScenarios.RandomRoundsEnabled;
-      if (smokeScenariosObj[Key("RandomRoundChance", "randomRoundChance")] is null) smokeScenariosObj[Key("RandomRoundChance", "randomRoundChance")] = Config.SmokeScenarios.RandomRoundChance;
-
-      var updated = rootObj.ToJsonString(JsonOptions);
-      File.WriteAllText(_path, updated);
-    }
-    catch (Exception ex)
-    {
-      _logger.LogPluginWarning(ex, "Retakes: failed to ensure SmokeScenarios exists in config.json");
-    }
-  }
-
-  private void EnsureSoloBotConfigPresent()
-  {
-    try
-    {
-      if (!File.Exists(_path))
-      {
-        return;
-      }
-
-      var text = File.ReadAllText(_path);
-      if (string.IsNullOrWhiteSpace(text))
-      {
-        return;
-      }
-
-      var rootNode = JsonNode.Parse(text);
-      if (rootNode is not JsonObject rootObj)
-      {
-        return;
-      }
-
-      ConfigSanitizer.SanitizeColonDelimitedKeys(rootObj);
-      ConfigSanitizer.SanitizeCaseInsensitiveDuplicateKeys(rootObj);
-
-      if (rootObj[SectionName] is not JsonObject sectionObj)
-      {
-        sectionObj = new JsonObject();
-        rootObj[SectionName] = sectionObj;
-      }
-
-      var soloBotKey = sectionObj.ContainsKey("SoloBot") ? "SoloBot"
-        : sectionObj.ContainsKey("soloBot") ? "soloBot"
-        : "SoloBot";
-
-      if (sectionObj[soloBotKey] is not JsonObject soloBotObj)
-      {
-        soloBotObj = new JsonObject();
-        sectionObj[soloBotKey] = soloBotObj;
-      }
-
-      string Key(string pascal, string camel) => soloBotObj.ContainsKey(pascal) ? pascal : soloBotObj.ContainsKey(camel) ? camel : pascal;
-
-      if (soloBotObj[Key("Enabled", "enabled")] is null) soloBotObj[Key("Enabled", "enabled")] = Config.SoloBot.Enabled;
-      if (soloBotObj[Key("Difficulty", "difficulty")] is null) soloBotObj[Key("Difficulty", "difficulty")] = Config.SoloBot.Difficulty;
-
-      var updated = rootObj.ToJsonString(JsonOptions);
-      File.WriteAllText(_path, updated);
-    }
-    catch (Exception ex)
-    {
-      _logger.LogPluginWarning(ex, "Retakes: failed to ensure SoloBot exists in config.json");
-    }
-  }
-
-  private void EnsureAfkManagerConfigPresent()
-  {
-    try
-    {
-      if (!File.Exists(_path))
-      {
-        return;
-      }
-
-      var text = File.ReadAllText(_path);
-      if (string.IsNullOrWhiteSpace(text))
-      {
-        return;
-      }
-
-      var rootNode = JsonNode.Parse(text);
-      if (rootNode is not JsonObject rootObj)
-      {
-        return;
-      }
-
-      ConfigSanitizer.SanitizeColonDelimitedKeys(rootObj);
-      ConfigSanitizer.SanitizeCaseInsensitiveDuplicateKeys(rootObj);
-
-      if (rootObj[SectionName] is not JsonObject sectionObj)
-      {
-        sectionObj = new JsonObject();
-        rootObj[SectionName] = sectionObj;
-      }
-
-      var afkManagerKey = sectionObj.ContainsKey("AfkManager") ? "AfkManager"
-        : sectionObj.ContainsKey("afkManager") ? "afkManager"
-        : "AfkManager";
-
-      if (sectionObj[afkManagerKey] is not JsonObject afkManagerObj)
-      {
-        afkManagerObj = new JsonObject();
-        sectionObj[afkManagerKey] = afkManagerObj;
-      }
-
-      string Key(string pascal, string camel) => afkManagerObj.ContainsKey(pascal) ? pascal : afkManagerObj.ContainsKey(camel) ? camel : pascal;
-
-      if (afkManagerObj[Key("Enabled", "enabled")] is null) afkManagerObj[Key("Enabled", "enabled")] = Config.AfkManager.Enabled;
-      if (afkManagerObj[Key("IdleSecondsBeforeSpectator", "idleSecondsBeforeSpectator")] is null) afkManagerObj[Key("IdleSecondsBeforeSpectator", "idleSecondsBeforeSpectator")] = Config.AfkManager.IdleSecondsBeforeSpectator;
-      if (afkManagerObj[Key("SpectatorSecondsBeforeKick", "spectatorSecondsBeforeKick")] is null) afkManagerObj[Key("SpectatorSecondsBeforeKick", "spectatorSecondsBeforeKick")] = Config.AfkManager.SpectatorSecondsBeforeKick;
-      if (afkManagerObj[Key("MovementDistanceThreshold", "movementDistanceThreshold")] is null) afkManagerObj[Key("MovementDistanceThreshold", "movementDistanceThreshold")] = Config.AfkManager.MovementDistanceThreshold;
-      if (afkManagerObj[Key("CheckIntervalSeconds", "checkIntervalSeconds")] is null) afkManagerObj[Key("CheckIntervalSeconds", "checkIntervalSeconds")] = Config.AfkManager.CheckIntervalSeconds;
-      if (afkManagerObj[Key("KickReason", "kickReason")] is null) afkManagerObj[Key("KickReason", "kickReason")] = Config.AfkManager.KickReason;
-
-      var updated = rootObj.ToJsonString(JsonOptions);
-      File.WriteAllText(_path, updated);
-    }
-    catch (Exception ex)
-    {
-      _logger.LogPluginWarning(ex, "Retakes: failed to ensure AfkManager exists in config.json");
-    }
-  }
-
-  private void EnsureWeaponDefaultsConfigPresent()
-  {
-    try
-    {
-      if (!File.Exists(_path))
-      {
-        return;
-      }
-
-      var text = File.ReadAllText(_path);
-      if (string.IsNullOrWhiteSpace(text))
-      {
-        return;
-      }
-
-      var rootNode = JsonNode.Parse(text);
-      if (rootNode is not JsonObject rootObj)
-      {
-        return;
-      }
-
-      ConfigSanitizer.SanitizeColonDelimitedKeys(rootObj);
-      ConfigSanitizer.SanitizeCaseInsensitiveDuplicateKeys(rootObj);
-
-      if (rootObj[SectionName] is not JsonObject sectionObj)
-      {
-        sectionObj = new JsonObject();
-        rootObj[SectionName] = sectionObj;
-      }
-
-      var weaponsKey = sectionObj.ContainsKey("Weapons") ? "Weapons"
-        : sectionObj.ContainsKey("weapons") ? "weapons"
-        : "Weapons";
-
-      if (sectionObj[weaponsKey] is not JsonObject weaponsObj)
-      {
-        weaponsObj = new JsonObject();
-        sectionObj[weaponsKey] = weaponsObj;
-      }
-
-      var defaultsKey = weaponsObj.ContainsKey("Defaults") ? "Defaults"
-        : weaponsObj.ContainsKey("defaults") ? "defaults"
-        : "Defaults";
-
-      if (weaponsObj[defaultsKey] is not JsonObject defaultsObj)
-      {
-        defaultsObj = new JsonObject();
-        weaponsObj[defaultsKey] = defaultsObj;
-      }
-
-      EnsureDefaultRoundLoadout(defaultsObj, "Pistol", "pistol", Config.Weapons.Defaults.Pistol);
-      EnsureDefaultRoundLoadout(defaultsObj, "HalfBuy", "halfBuy", Config.Weapons.Defaults.HalfBuy);
-      EnsureDefaultRoundLoadout(defaultsObj, "FullBuy", "fullBuy", Config.Weapons.Defaults.FullBuy);
-
-      var updated = rootObj.ToJsonString(JsonOptions);
-      File.WriteAllText(_path, updated);
-    }
-    catch (Exception ex)
-    {
-      _logger.LogPluginWarning(ex, "Retakes: failed to ensure weapon defaults exist in config.json");
-    }
-  }
-
-  private static void EnsureDefaultRoundLoadout(JsonObject parent, string pascalName, string camelName, DefaultRoundLoadoutConfig defaults)
-  {
-    var roundKey = parent.ContainsKey(pascalName) ? pascalName
+    var key = parent.ContainsKey(pascalName) ? pascalName
       : parent.ContainsKey(camelName) ? camelName
       : pascalName;
 
-    if (parent[roundKey] is not JsonObject roundObj)
+    if (parent[key] is not JsonObject child)
     {
-      roundObj = new JsonObject();
-      parent[roundKey] = roundObj;
+      child = new JsonObject();
+      parent[key] = child;
+      changed = true;
     }
 
-    EnsureDefaultWeaponSelection(roundObj, "Primary", "primary", defaults.Primary);
-    EnsureDefaultWeaponSelection(roundObj, "Secondary", "secondary", defaults.Secondary);
+    return child;
   }
 
-  private static void EnsureDefaultWeaponSelection(JsonObject parent, string pascalName, string camelName, DefaultWeaponSelectionConfig defaults)
-  {
-    var selectionKey = parent.ContainsKey(pascalName) ? pascalName
-      : parent.ContainsKey(camelName) ? camelName
-      : pascalName;
+  private static string ResolveFieldKey(JsonObject obj, string pascal, string camel) =>
+    obj.ContainsKey(pascal) ? pascal : obj.ContainsKey(camel) ? camel : pascal;
 
-    if (parent[selectionKey] is not JsonObject selectionObj)
+  private static bool EnsureBoolField(JsonObject obj, string pascal, string camel, bool value)
+  {
+    var key = ResolveFieldKey(obj, pascal, camel);
+    if (obj[key] is not null) return false;
+    obj[key] = value;
+    return true;
+  }
+
+  private static bool EnsureIntField(JsonObject obj, string pascal, string camel, int value)
+  {
+    var key = ResolveFieldKey(obj, pascal, camel);
+    if (obj[key] is not null) return false;
+    obj[key] = value;
+    return true;
+  }
+
+  private static bool EnsureFloatField(JsonObject obj, string pascal, string camel, float value)
+  {
+    var key = ResolveFieldKey(obj, pascal, camel);
+    if (obj[key] is not null) return false;
+    obj[key] = value;
+    return true;
+  }
+
+  private static bool EnsureNullableStringField(JsonObject obj, string pascal, string camel, string? value)
+  {
+    var hasPascal = obj.ContainsKey(pascal);
+    var hasCamel = !hasPascal && obj.ContainsKey(camel);
+    var key = hasPascal ? pascal : hasCamel ? camel : pascal;
+
+    if (!hasPascal && !hasCamel)
     {
-      selectionObj = new JsonObject();
-      parent[selectionKey] = selectionObj;
+      obj[key] = value;
+      return true;
     }
 
-    string Key(string pascal, string camel) => selectionObj.ContainsKey(pascal) ? pascal : selectionObj.ContainsKey(camel) ? camel : pascal;
+    if (obj[key] is null && value is not null)
+    {
+      obj[key] = value;
+      return true;
+    }
 
-    if (selectionObj[Key("T", "t")] is null) selectionObj[Key("T", "t")] = defaults.T;
-    if (selectionObj[Key("Ct", "ct")] is null) selectionObj[Key("Ct", "ct")] = defaults.Ct;
+    return false;
+  }
+
+  private static bool EnsureDefaultRoundLoadout(JsonObject parent, string pascalName, string camelName, DefaultRoundLoadoutConfig defaults)
+  {
+    var changed = false;
+    var roundObj = EnsureChildObject(parent, pascalName, camelName, ref changed);
+    changed |= EnsureDefaultWeaponSelection(roundObj, "Primary", "primary", defaults.Primary);
+    changed |= EnsureDefaultWeaponSelection(roundObj, "Secondary", "secondary", defaults.Secondary);
+    return changed;
+  }
+
+  private static bool EnsureDefaultWeaponSelection(JsonObject parent, string pascalName, string camelName, DefaultWeaponSelectionConfig defaults)
+  {
+    var changed = false;
+    var selectionObj = EnsureChildObject(parent, pascalName, camelName, ref changed);
+    changed |= EnsureNullableStringField(selectionObj, "T", "t", defaults.T);
+    changed |= EnsureNullableStringField(selectionObj, "Ct", "ct", defaults.Ct);
+    return changed;
   }
 
   public void Save()

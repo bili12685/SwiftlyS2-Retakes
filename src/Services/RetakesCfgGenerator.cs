@@ -1,6 +1,7 @@
 using System.IO;
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
+using SwiftlyS2.Shared.Convars;
 using SwiftlyS2_Retakes.Configuration;
 using SwiftlyS2_Retakes.Logging;
 
@@ -13,6 +14,7 @@ public sealed class RetakesCfgGenerator
 {
   private readonly ISwiftlyCore _core;
   private readonly ILogger _logger;
+  private IConVar<bool>? _buyMenuEnabledConVar;
 
   private const string CfgFolderName = "Retakes";
   private const string CfgFileName = "retakes.cfg";
@@ -39,11 +41,15 @@ public sealed class RetakesCfgGenerator
 
       if (!Directory.Exists(cfgDir)) Directory.CreateDirectory(cfgDir);
 
-      var changeableSection = File.Exists(cfgPath)
-        ? ExtractChangeableSection(cfgPath) ?? DefaultChangeableSection
-        : DefaultChangeableSection;
+      string? existingText = null;
+      string changeableSection = DefaultChangeableSection;
+      if (File.Exists(cfgPath))
+      {
+        existingText = File.ReadAllText(cfgPath);
+        changeableSection = ExtractChangeableSection(existingText) ?? DefaultChangeableSection;
+      }
 
-      GenerateCfgFile(cfgPath, freezeTime, changeableSection);
+      GenerateCfgFile(cfgPath, freezeTime, changeableSection, existingText);
 
       void ExecuteConfig()
       {
@@ -87,9 +93,9 @@ public sealed class RetakesCfgGenerator
       mp_warmuptime 15
       """;
 
-  private static string? ExtractChangeableSection(string cfgPath)
+  private static string? ExtractChangeableSection(string existingText)
   {
-    var lines = File.ReadAllLines(cfgPath);
+    var lines = existingText.Replace("\r\n", "\n").Split('\n');
     var start = -1;
     for (var i = 0; i < lines.Length; i++)
     {
@@ -129,18 +135,12 @@ public sealed class RetakesCfgGenerator
     return string.Join("\n", section);
   }
 
-  private void GenerateCfgFile(string cfgPath, int freezeTime, string changeableSection)
+  private void GenerateCfgFile(string cfgPath, int freezeTime, string changeableSection, string? existingText)
   {
-    var buyMenuEnabled = _core.ConVar.Find<bool>("retakes_buymenu_enabled")?.Value ?? false;
-    var pistol = _core.ConVar.Find<int>("retakes_buymenu_money_pistol")?.Value ?? 800;
-    var half = _core.ConVar.Find<int>("retakes_buymenu_money_half")?.Value ?? 2500;
-    var full = _core.ConVar.Find<int>("retakes_buymenu_money_full")?.Value ?? 5000;
-    var maxMoney = Math.Max(Math.Clamp(pistol, 0, 16000), Math.Max(Math.Clamp(half, 0, 16000), Math.Clamp(full, 0, 16000)));
+    _buyMenuEnabledConVar ??= _core.ConVar.Find<bool>("retakes_buymenu_enabled");
+    var buyMenuEnabled = _buyMenuEnabledConVar?.Value ?? false;
 
-    var maxMoneyLine = buyMenuEnabled ? "mp_maxmoney 16000\n" : "mp_maxmoney 0\n";
-    var startMoneyLine = "mp_startmoney 0\n";
-    var playerAwardsLine = "mp_playercashawards 0\n";
-    var teamAwardsLine = "mp_teamcashawards 0\n";
+    var maxMoneyLine = buyMenuEnabled ? "mp_maxmoney 16000" : "mp_maxmoney 0";
 
     var contents = $"""
       // Things you shouldn't change:
@@ -152,8 +152,8 @@ public sealed class RetakesCfgGenerator
       mp_ignore_round_win_conditions 0
       mp_join_grace_time 0
       mp_match_can_clinch 0
-      {maxMoneyLine.TrimEnd()}
-      {startMoneyLine.TrimEnd()}
+      {maxMoneyLine}
+      mp_startmoney 0
       mp_afterroundmoney 0
       mp_playercashawards 0
       mp_teamcashawards 0
@@ -179,11 +179,9 @@ public sealed class RetakesCfgGenerator
       cash_team_terrorist_win_bomb 0
       cash_team_win_by_defusing_bomb 0
       cash_team_win_by_hostage_rescue 0
-      {playerAwardsLine.TrimEnd()}
       mp_respawn_on_death_ct 0
       mp_respawn_on_death_t 0
       mp_solid_teammates 1
-      {teamAwardsLine.TrimEnd()}
       mp_buytime 0
       mp_free_armor 0
       mp_max_armor 0
@@ -195,6 +193,11 @@ public sealed class RetakesCfgGenerator
       
       echo [Retakes] Config loaded!
       """;
+
+    if (string.Equals(existingText, contents, StringComparison.Ordinal))
+    {
+      return;
+    }
 
     File.WriteAllText(cfgPath, contents);
   }

@@ -30,9 +30,25 @@ public sealed class BuyMenuService : IBuyMenuService
   private readonly IConVar<int> _fullBuyMoney;
   private readonly IConVar<float> _buyTimeSeconds;
 
+  private IConVar<int>? _mpMaxMoney;
+  private IConVar<int>? _mpStartMoney;
+  private IConVar<int>? _mpAfterRoundMoney;
+  private IConVar<int>? _mpPlayerCashAwards;
+  private IConVar<int>? _mpTeamCashAwards;
+  private IConVar<float>? _mpBuyTime;
+  private IConVar<int>? _mpBuyAnywhere;
+  private IConVar<int>? _mpBuyAllowGrenades;
+  private IConVar<int>? _mpBuyAllowGuns;
+
   private HashSet<string> _allowedWeapons = new(StringComparer.OrdinalIgnoreCase);
+  private RoundType? _cachedAllowedRoundType;
+  private WeaponsConfig? _cachedWeaponsConfig;
+  private string? _cachedProhibitedArg;
+  private int _cachedAllowGunsMask;
 
   private Guid _itemPurchaseHook;
+  private CancellationTokenSource? _initEnforcementCts;
+  private CancellationTokenSource? _roundEnforcementCts;
 
   public BuyMenuService(ISwiftlyCore core, ILogger logger, IRetakesConfigService config, IAllocationService allocation, IPlayerPreferencesService prefs, IMessageService messages)
   {
@@ -58,7 +74,9 @@ public sealed class BuyMenuService : IBuyMenuService
     _logger.LogPluginDebug("Retakes: BuyMenuService initialized. retakes_buymenu_enabled={Enabled}", _enabled.Value);
 
     _core.Scheduler.NextTick(ApplyEnforcement);
-    _core.Scheduler.DelayBySeconds(1.0f, ApplyEnforcement);
+    _initEnforcementCts?.Cancel();
+    _initEnforcementCts?.Dispose();
+    _initEnforcementCts = _core.Scheduler.DelayBySeconds(1.0f, ApplyEnforcement);
   }
 
   private void ApplyEnforcement()
@@ -73,6 +91,14 @@ public sealed class BuyMenuService : IBuyMenuService
 
   public void Unregister()
   {
+    _initEnforcementCts?.Cancel();
+    _initEnforcementCts?.Dispose();
+    _initEnforcementCts = null;
+
+    _roundEnforcementCts?.Cancel();
+    _roundEnforcementCts?.Dispose();
+    _roundEnforcementCts = null;
+
     if (_itemPurchaseHook != Guid.Empty)
     {
       _core.GameEvent.Unhook(_itemPurchaseHook);
@@ -80,38 +106,63 @@ public sealed class BuyMenuService : IBuyMenuService
     }
   }
 
+  private void EnsureConVarInt(ref IConVar<int>? cache, string name, int desired)
+  {
+    cache ??= _core.ConVar.Find<int>(name);
+    if (cache is not null)
+    {
+      if (cache.Value != desired)
+      {
+        cache.Value = desired;
+      }
+      return;
+    }
+
+    _core.Engine.ExecuteCommand($"{name} {desired}");
+  }
+
+  private void EnsureConVarFloat(ref IConVar<float>? cache, string name, float desired)
+  {
+    cache ??= _core.ConVar.Find<float>(name);
+    if (cache is not null)
+    {
+      if (MathF.Abs(cache.Value - desired) > 0.0001f)
+      {
+        cache.Value = desired;
+      }
+      return;
+    }
+
+    _core.Engine.ExecuteCommand($"{name} {desired.ToString(CultureInfo.InvariantCulture)}");
+  }
+
   public void ApplyBuyMenuConvars()
   {
     if (!_enabled.Value)
     {
-      _core.Engine.ExecuteCommand("mp_maxmoney 0");
-      _core.Engine.ExecuteCommand("mp_startmoney 0");
-      _core.Engine.ExecuteCommand("mp_afterroundmoney 0");
-      _core.Engine.ExecuteCommand("mp_playercashawards 0");
-      _core.Engine.ExecuteCommand("mp_teamcashawards 0");
-      _core.Engine.ExecuteCommand("mp_buytime 0");
+      EnsureConVarInt(ref _mpMaxMoney, "mp_maxmoney", 0);
+      EnsureConVarInt(ref _mpStartMoney, "mp_startmoney", 0);
+      EnsureConVarInt(ref _mpAfterRoundMoney, "mp_afterroundmoney", 0);
+      EnsureConVarInt(ref _mpPlayerCashAwards, "mp_playercashawards", 0);
+      EnsureConVarInt(ref _mpTeamCashAwards, "mp_teamcashawards", 0);
+      EnsureConVarFloat(ref _mpBuyTime, "mp_buytime", 0f);
       return;
     }
-
-    var pistol = Math.Clamp(_pistolMoney.Value, 0, 16000);
-    var half = Math.Clamp(_halfBuyMoney.Value, 0, 16000);
-    var full = Math.Clamp(_fullBuyMoney.Value, 0, 16000);
-    var maxMoney = Math.Max(pistol, Math.Max(half, full));
 
     // Buy time (in seconds -> minutes for mp_buytime)
     var buyTimeSec = Math.Clamp(_buyTimeSeconds.Value, 0f, 300f);
     var buyTimeMinutes = buyTimeSec / 60f;
 
     // Retakes default cfg may clamp money to 0; ensure economy allows purchases.
-    _core.Engine.ExecuteCommand("mp_maxmoney 16000");
-    _core.Engine.ExecuteCommand("mp_startmoney 0");
-    _core.Engine.ExecuteCommand("mp_afterroundmoney 0");
-    _core.Engine.ExecuteCommand("mp_playercashawards 0");
-    _core.Engine.ExecuteCommand("mp_teamcashawards 0");
+    EnsureConVarInt(ref _mpMaxMoney, "mp_maxmoney", 16000);
+    EnsureConVarInt(ref _mpStartMoney, "mp_startmoney", 0);
+    EnsureConVarInt(ref _mpAfterRoundMoney, "mp_afterroundmoney", 0);
+    EnsureConVarInt(ref _mpPlayerCashAwards, "mp_playercashawards", 0);
+    EnsureConVarInt(ref _mpTeamCashAwards, "mp_teamcashawards", 0);
 
-    _core.Engine.ExecuteCommand($"mp_buytime {buyTimeMinutes.ToString(CultureInfo.InvariantCulture)}");
-    _core.Engine.ExecuteCommand("mp_buy_anywhere 1");
-    _core.Engine.ExecuteCommand("mp_buy_allow_grenades 0");
+    EnsureConVarFloat(ref _mpBuyTime, "mp_buytime", buyTimeMinutes);
+    EnsureConVarInt(ref _mpBuyAnywhere, "mp_buy_anywhere", 1);
+    EnsureConVarInt(ref _mpBuyAllowGrenades, "mp_buy_allow_grenades", 0);
 
     _logger.LogPluginDebug("Retakes: Buy menu enabled - mp_buy_anywhere=1 buytime={BuyTimeSec}s", buyTimeSec);
   }
@@ -126,7 +177,9 @@ public sealed class BuyMenuService : IBuyMenuService
       return;
     }
 
-    _core.Scheduler.DelayBySeconds(1.0f, ApplyEnforcement);
+    _roundEnforcementCts?.Cancel();
+    _roundEnforcementCts?.Dispose();
+    _roundEnforcementCts = _core.Scheduler.DelayBySeconds(1.0f, ApplyEnforcement);
   }
 
   public void OnRoundTypeSelected()
@@ -179,59 +232,112 @@ public sealed class BuyMenuService : IBuyMenuService
     var roundType = _allocation.CurrentRoundType ?? RoundType.FullBuy;
     var weapons = _config.Config.Weapons;
 
-    // Build allowed weapons list from unified config (pistols + round-specific primaries).
-    // There is no team context here -- mp_items_prohibited is applied server-wide -- so
-    // both teams' pistols have to be allowed. A per-team restriction is enforced at
-    // allocation time instead, which is how per-team primaries already work.
-    var pistols = weapons.GetAllPistols();
+    if (_cachedAllowedRoundType != roundType || !ReferenceEquals(_cachedWeaponsConfig, weapons))
+    {
+      // Build allowed weapons list from unified config (pistols + round-specific primaries).
+      // There is no team context here -- mp_items_prohibited is applied server-wide -- so
+      // both teams' pistols have to be allowed. A per-team restriction is enforced at
+      // allocation time instead, which is how per-team primaries already work.
+      var pistols = weapons.GetAllPistols();
 
-    _allowedWeapons = roundType switch
-    {
-      RoundType.Pistol => new HashSet<string>(pistols, StringComparer.OrdinalIgnoreCase),
-      RoundType.HalfBuy => BuildAllowedSet(pistols, weapons.HalfBuy),
-      RoundType.FullBuy => BuildAllowedSet(pistols, weapons.FullBuy),
-      _ => BuildAllowedSet(pistols, weapons.FullBuy),
-    };
+      _allowedWeapons = roundType switch
+      {
+        RoundType.Pistol => new HashSet<string>(pistols, StringComparer.OrdinalIgnoreCase),
+        RoundType.HalfBuy => BuildAllowedSet(pistols, weapons.HalfBuy),
+        RoundType.FullBuy => BuildAllowedSet(pistols, weapons.FullBuy),
+        _ => BuildAllowedSet(pistols, weapons.FullBuy),
+      };
 
-    if (_enabled.Value)
-    {
-      _core.Engine.ExecuteCommand("mp_startmoney 0");
-    }
-    else
-    {
-      _core.Engine.ExecuteCommand("mp_startmoney 0");
+      var prohibited = new List<string>(AllPurchasableWeapons.Length);
+      for (var i = 0; i < AllPurchasableWeapons.Length; i++)
+      {
+        var (fullName, shortName) = AllPurchasableWeapons[i];
+        if (!_allowedWeapons.Contains(fullName))
+        {
+          prohibited.Add(shortName);
+        }
+      }
+
+      _cachedProhibitedArg = string.Join(",", prohibited);
+      _cachedAllowGunsMask = CalculateAllowGunsBitmask(_allowedWeapons);
+      _cachedAllowedRoundType = roundType;
+      _cachedWeaponsConfig = weapons;
     }
 
     // Prohibit weapons not in allowed list to hide them from buy menu
-    var prohibited = AllPurchasableWeapons
-      .Where(w => !_allowedWeapons.Contains(w))
-      .Select(w => w.Replace("weapon_", ""));
-    _core.Engine.ExecuteCommand($"mp_items_prohibited {string.Join(",", prohibited)}");
+    _core.Engine.ExecuteCommand($"mp_items_prohibited {_cachedProhibitedArg}");
 
     // Apply mp_buy_allow_guns to restrict buy menu categories
     // Bitmask: 1=pistols, 2=SMGs, 4=rifles, 8=shotguns, 16=snipers, 32=machine guns
-    var allowGuns = CalculateAllowGunsBitmask(_allowedWeapons);
-    _core.Engine.ExecuteCommand($"mp_buy_allow_guns {allowGuns}");
+    EnsureConVarInt(ref _mpBuyAllowGuns, "mp_buy_allow_guns", _cachedAllowGunsMask);
 
-    _logger.LogDebug("Retakes: Buy menu updated for {RoundType} round - {Count} weapons allowed, mp_buy_allow_guns={AllowGuns}", roundType, _allowedWeapons.Count, allowGuns);
+    _logger.LogDebug("Retakes: Buy menu updated for {RoundType} round - {Count} weapons allowed, mp_buy_allow_guns={AllowGuns}", roundType, _allowedWeapons.Count, _cachedAllowGunsMask);
   }
 
-  private static readonly string[] AllPurchasableWeapons =
+  private static readonly (string FullName, string ShortName)[] AllPurchasableWeapons =
   {
-    "weapon_ak47", "weapon_m4a1", "weapon_m4a1_silencer", "weapon_aug", "weapon_sg556", "weapon_famas", "weapon_galilar",
-    "weapon_awp", "weapon_ssg08", "weapon_scar20", "weapon_g3sg1",
-    "weapon_mac10", "weapon_mp9", "weapon_mp7", "weapon_mp5sd", "weapon_ump45", "weapon_p90", "weapon_bizon",
-    "weapon_nova", "weapon_xm1014", "weapon_sawedoff", "weapon_mag7",
-    "weapon_negev", "weapon_m249",
-    "weapon_glock", "weapon_usp_silencer", "weapon_hkp2000", "weapon_p250", "weapon_fiveseven", "weapon_tec9", "weapon_cz75a", "weapon_deagle", "weapon_revolver", "weapon_elite"
+    ("weapon_ak47", "ak47"), ("weapon_m4a1", "m4a1"), ("weapon_m4a1_silencer", "m4a1_silencer"), ("weapon_aug", "aug"), ("weapon_sg556", "sg556"), ("weapon_famas", "famas"), ("weapon_galilar", "galilar"),
+    ("weapon_awp", "awp"), ("weapon_ssg08", "ssg08"), ("weapon_scar20", "scar20"), ("weapon_g3sg1", "g3sg1"),
+    ("weapon_mac10", "mac10"), ("weapon_mp9", "mp9"), ("weapon_mp7", "mp7"), ("weapon_mp5sd", "mp5sd"), ("weapon_ump45", "ump45"), ("weapon_p90", "p90"), ("weapon_bizon", "bizon"),
+    ("weapon_nova", "nova"), ("weapon_xm1014", "xm1014"), ("weapon_sawedoff", "sawedoff"), ("weapon_mag7", "mag7"),
+    ("weapon_negev", "negev"), ("weapon_m249", "m249"),
+    ("weapon_glock", "glock"), ("weapon_usp_silencer", "usp_silencer"), ("weapon_hkp2000", "hkp2000"), ("weapon_p250", "p250"), ("weapon_fiveseven", "fiveseven"), ("weapon_tec9", "tec9"), ("weapon_cz75a", "cz75a"), ("weapon_deagle", "deagle"), ("weapon_revolver", "revolver"), ("weapon_elite", "elite")
   };
 
-  private int CalculateAllowGunsBitmask(HashSet<string> allowed)
+  private static readonly Dictionary<string, (gear_slot_t Slot, int CategoryBit)> ExactWeaponInfo = new(StringComparer.OrdinalIgnoreCase)
+  {
+    // Pistols (bit 1)
+    ["weapon_glock"] = (gear_slot_t.GEAR_SLOT_PISTOL, 1),
+    ["weapon_usp_silencer"] = (gear_slot_t.GEAR_SLOT_PISTOL, 1),
+    ["weapon_hkp2000"] = (gear_slot_t.GEAR_SLOT_PISTOL, 1),
+    ["weapon_p250"] = (gear_slot_t.GEAR_SLOT_PISTOL, 1),
+    ["weapon_fiveseven"] = (gear_slot_t.GEAR_SLOT_PISTOL, 1),
+    ["weapon_tec9"] = (gear_slot_t.GEAR_SLOT_PISTOL, 1),
+    ["weapon_cz75a"] = (gear_slot_t.GEAR_SLOT_PISTOL, 1),
+    ["weapon_deagle"] = (gear_slot_t.GEAR_SLOT_PISTOL, 1),
+    ["weapon_revolver"] = (gear_slot_t.GEAR_SLOT_PISTOL, 1),
+    ["weapon_elite"] = (gear_slot_t.GEAR_SLOT_PISTOL, 1),
+    // SMGs (bit 2)
+    ["weapon_mac10"] = (gear_slot_t.GEAR_SLOT_RIFLE, 2),
+    ["weapon_mp9"] = (gear_slot_t.GEAR_SLOT_RIFLE, 2),
+    ["weapon_mp7"] = (gear_slot_t.GEAR_SLOT_RIFLE, 2),
+    ["weapon_mp5sd"] = (gear_slot_t.GEAR_SLOT_RIFLE, 2),
+    ["weapon_ump45"] = (gear_slot_t.GEAR_SLOT_RIFLE, 2),
+    ["weapon_p90"] = (gear_slot_t.GEAR_SLOT_RIFLE, 2),
+    ["weapon_bizon"] = (gear_slot_t.GEAR_SLOT_RIFLE, 2),
+    // Rifles (bit 4)
+    ["weapon_ak47"] = (gear_slot_t.GEAR_SLOT_RIFLE, 4),
+    ["weapon_m4a1"] = (gear_slot_t.GEAR_SLOT_RIFLE, 4),
+    ["weapon_m4a1_silencer"] = (gear_slot_t.GEAR_SLOT_RIFLE, 4),
+    ["weapon_aug"] = (gear_slot_t.GEAR_SLOT_RIFLE, 4),
+    ["weapon_sg556"] = (gear_slot_t.GEAR_SLOT_RIFLE, 4),
+    ["weapon_famas"] = (gear_slot_t.GEAR_SLOT_RIFLE, 4),
+    ["weapon_galilar"] = (gear_slot_t.GEAR_SLOT_RIFLE, 4),
+    // Shotguns (bit 8)
+    ["weapon_nova"] = (gear_slot_t.GEAR_SLOT_RIFLE, 8),
+    ["weapon_xm1014"] = (gear_slot_t.GEAR_SLOT_RIFLE, 8),
+    ["weapon_sawedoff"] = (gear_slot_t.GEAR_SLOT_RIFLE, 8),
+    ["weapon_mag7"] = (gear_slot_t.GEAR_SLOT_RIFLE, 8),
+    // Snipers (bit 16)
+    ["weapon_awp"] = (gear_slot_t.GEAR_SLOT_RIFLE, 16),
+    ["weapon_ssg08"] = (gear_slot_t.GEAR_SLOT_RIFLE, 16),
+    ["weapon_scar20"] = (gear_slot_t.GEAR_SLOT_RIFLE, 16),
+    ["weapon_g3sg1"] = (gear_slot_t.GEAR_SLOT_RIFLE, 16),
+    // Machine guns (bit 32)
+    ["weapon_negev"] = (gear_slot_t.GEAR_SLOT_RIFLE, 32),
+    ["weapon_m249"] = (gear_slot_t.GEAR_SLOT_RIFLE, 32),
+  };
+
+  private static int CalculateAllowGunsBitmask(HashSet<string> allowed)
   {
     int mask = 0;
     foreach (var weapon in allowed)
     {
-      if (ContainsAny(weapon, PistolKeywords)) mask |= 1;
+      if (ExactWeaponInfo.TryGetValue(weapon, out var info))
+      {
+        mask |= info.CategoryBit;
+      }
+      else if (ContainsAny(weapon, PistolKeywords)) mask |= 1;
       else if (ContainsAny(weapon, SmgKeywords)) mask |= 2;
       else if (ContainsAny(weapon, RifleKeywords)) mask |= 4;
       else if (ContainsAny(weapon, ShotgunKeywords)) mask |= 8;
@@ -400,11 +506,30 @@ public sealed class BuyMenuService : IBuyMenuService
 
   private static readonly HashSet<string> AlwaysAllowedExact = new(StringComparer.OrdinalIgnoreCase)
   {
-    "weapon_c4", "weapon_taser"
+    "weapon_c4", "weapon_taser", "weapon_knife", "weapon_knife_t",
+    "weapon_flashbang", "weapon_smokegrenade", "weapon_hegrenade",
+    "weapon_molotov", "weapon_incgrenade", "weapon_decoy"
+  };
+
+  private static readonly string[] PistolDesignerNames =
+  {
+    "weapon_glock", "weapon_usp_silencer", "weapon_hkp2000", "weapon_p250", "weapon_fiveseven",
+    "weapon_tec9", "weapon_cz75a", "weapon_deagle", "weapon_revolver", "weapon_elite"
+  };
+
+  private static readonly string[] PrimaryDesignerNames =
+  {
+    "weapon_ak47", "weapon_m4a1", "weapon_m4a1_silencer", "weapon_awp", "weapon_aug", "weapon_sg556",
+    "weapon_famas", "weapon_galilar", "weapon_mac10", "weapon_mp9", "weapon_mp7", "weapon_mp5sd",
+    "weapon_ump45", "weapon_p90", "weapon_bizon", "weapon_ssg08", "weapon_scar20", "weapon_g3sg1",
+    "weapon_nova", "weapon_xm1014", "weapon_sawedoff", "weapon_mag7", "weapon_negev", "weapon_m249"
   };
 
   private static gear_slot_t? GetWeaponSlot(string weaponName)
   {
+    if (ExactWeaponInfo.TryGetValue(weaponName, out var info))
+      return info.Slot;
+
     if (ContainsAny(weaponName, PistolKeywords))
       return gear_slot_t.GEAR_SLOT_PISTOL;
 
@@ -418,6 +543,7 @@ public sealed class BuyMenuService : IBuyMenuService
   {
     if (AlwaysAllowedExact.Contains(weaponName)) return true;
     if (weaponName.StartsWith("item_", StringComparison.OrdinalIgnoreCase)) return true;
+    if (ExactWeaponInfo.ContainsKey(weaponName)) return false;
     return ContainsAny(weaponName, AlwaysAllowedKeywords);
   }
 
@@ -485,7 +611,10 @@ public sealed class BuyMenuService : IBuyMenuService
     }
   }
 
-  private static bool IsPistolWeapon(string weaponName) => ContainsAny(weaponName, PistolKeywords);
+  private static bool IsPistolWeapon(string weaponName) =>
+    ExactWeaponInfo.TryGetValue(weaponName, out var info)
+      ? info.Slot == gear_slot_t.GEAR_SLOT_PISTOL
+      : ContainsAny(weaponName, PistolKeywords);
 
   private void RemoveDroppedWeaponsNearPlayer(IPlayer? player, Vector purchasePos, gear_slot_t? slot)
   {
@@ -496,8 +625,8 @@ public sealed class BuyMenuService : IBuyMenuService
     {
       // Find dropped weapons of the same slot type near the purchase position
       var designerNames = slot.Value == gear_slot_t.GEAR_SLOT_PISTOL
-        ? new[] { "weapon_glock", "weapon_usp_silencer", "weapon_hkp2000", "weapon_p250", "weapon_fiveseven", "weapon_tec9", "weapon_cz75a", "weapon_deagle", "weapon_revolver", "weapon_elite" }
-        : new[] { "weapon_ak47", "weapon_m4a1", "weapon_m4a1_silencer", "weapon_awp", "weapon_aug", "weapon_sg556", "weapon_famas", "weapon_galilar", "weapon_mac10", "weapon_mp9", "weapon_mp7", "weapon_mp5sd", "weapon_ump45", "weapon_p90", "weapon_bizon", "weapon_ssg08", "weapon_scar20", "weapon_g3sg1", "weapon_nova", "weapon_xm1014", "weapon_sawedoff", "weapon_mag7", "weapon_negev", "weapon_m249" };
+        ? PistolDesignerNames
+        : PrimaryDesignerNames;
 
       foreach (var designerName in designerNames)
       {

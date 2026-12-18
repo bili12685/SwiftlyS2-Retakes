@@ -56,43 +56,52 @@ public static class ConfigSanitizer
   public static bool SanitizeColonDelimitedKeys(JsonObject obj)
   {
     var changed = false;
+    List<string>? colonKeys = null;
 
-    var colonKeys = obj.Select(kvp => kvp.Key)
-      .Where(k => k.Contains(':', StringComparison.Ordinal))
-      .ToList();
-
-    foreach (var key in colonKeys)
+    foreach (var kvp in obj)
     {
-      if (!obj.TryGetPropertyValue(key, out var valueNode) || valueNode is null) continue;
-
-      var parts = key.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-      if (parts.Length < 2) continue;
-
-      JsonObject cursor = obj;
-      for (var i = 0; i < parts.Length - 1; i++)
+      if (kvp.Key.Contains(':', StringComparison.Ordinal))
       {
-        var part = parts[i];
-        if (cursor[part] is not JsonObject next)
-        {
-          next = new JsonObject();
-          cursor[part] = next;
-          changed = true;
-        }
-        cursor = next;
+        colonKeys ??= new List<string>();
+        colonKeys.Add(kvp.Key);
       }
-
-      var leaf = parts[^1];
-      if (cursor[leaf] is null)
-      {
-        cursor[leaf] = valueNode.DeepClone();
-        changed = true;
-      }
-
-      obj.Remove(key);
-      changed = true;
     }
 
-    foreach (var kvp in obj.ToList())
+    if (colonKeys is not null)
+    {
+      foreach (var key in colonKeys)
+      {
+        if (!obj.TryGetPropertyValue(key, out var valueNode) || valueNode is null) continue;
+
+        var parts = key.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length < 2) continue;
+
+        JsonObject cursor = obj;
+        for (var i = 0; i < parts.Length - 1; i++)
+        {
+          var part = parts[i];
+          if (cursor[part] is not JsonObject next)
+          {
+            next = new JsonObject();
+            cursor[part] = next;
+            changed = true;
+          }
+          cursor = next;
+        }
+
+        var leaf = parts[^1];
+        if (cursor[leaf] is null)
+        {
+          cursor[leaf] = valueNode.DeepClone();
+          changed = true;
+        }
+
+        obj.Remove(key);
+        changed = true;
+      }
+    }
+
+    foreach (var kvp in obj)
     {
       if (kvp.Value is JsonObject child)
       {
@@ -139,35 +148,52 @@ public static class ConfigSanitizer
       }
     }
 
-    var keys = obj.Select(kvp => kvp.Key).ToList();
-    var groups = keys.GroupBy(k => k.ToLowerInvariant()).Where(g => g.Count() > 1).ToList();
-
-    foreach (var group in groups)
+    var hasDuplicate = false;
+    if (obj.Count > 1)
     {
-      var groupKeys = group.ToList();
-      var winnerKey = groupKeys
-        .OrderBy(k => IsAllLower(k) ? 1 : 0)
-        .ThenBy(k => k, StringComparer.Ordinal)
-        .First();
-
-      if (!obj.TryGetPropertyValue(winnerKey, out var winnerNode)) continue;
-
-      foreach (var loserKey in groupKeys.Where(k => !string.Equals(k, winnerKey, StringComparison.Ordinal)).ToList())
+      var seen = new HashSet<string>(obj.Count, StringComparer.OrdinalIgnoreCase);
+      foreach (var kvp in obj)
       {
-        if (!obj.TryGetPropertyValue(loserKey, out var loserNode))
+        if (!seen.Add(kvp.Key))
         {
-          obj.Remove(loserKey);
-          changed = true;
-          continue;
+          hasDuplicate = true;
+          break;
         }
-
-        MergeInto(winnerNode, loserNode);
-        obj.Remove(loserKey);
-        changed = true;
       }
     }
 
-    foreach (var kvp in obj.ToList())
+    if (hasDuplicate)
+    {
+      var keys = obj.Select(kvp => kvp.Key).ToList();
+      var groups = keys.GroupBy(k => k.ToLowerInvariant()).Where(g => g.Count() > 1).ToList();
+
+      foreach (var group in groups)
+      {
+        var groupKeys = group.ToList();
+        var winnerKey = groupKeys
+          .OrderBy(k => IsAllLower(k) ? 1 : 0)
+          .ThenBy(k => k, StringComparer.Ordinal)
+          .First();
+
+        if (!obj.TryGetPropertyValue(winnerKey, out var winnerNode)) continue;
+
+        foreach (var loserKey in groupKeys.Where(k => !string.Equals(k, winnerKey, StringComparison.Ordinal)).ToList())
+        {
+          if (!obj.TryGetPropertyValue(loserKey, out var loserNode))
+          {
+            obj.Remove(loserKey);
+            changed = true;
+            continue;
+          }
+
+          MergeInto(winnerNode, loserNode);
+          obj.Remove(loserKey);
+          changed = true;
+        }
+      }
+    }
+
+    foreach (var kvp in obj)
     {
       if (kvp.Value is JsonObject child)
       {
