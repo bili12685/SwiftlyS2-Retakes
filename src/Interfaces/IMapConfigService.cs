@@ -37,10 +37,25 @@ public interface IMapConfigService
   bool Load(string mapName);
 
   /// <summary>
+  /// Loads the map configuration asynchronously off the game thread,
+  /// then commits the loaded state back onto the game thread.
+  /// </summary>
+  /// <param name="mapName">The map name to load</param>
+  /// <returns>True if loaded successfully</returns>
+  Task<bool> LoadAsync(string mapName);
+
+  /// <summary>
   /// Saves the current map configuration.
   /// </summary>
   /// <returns>True if saved successfully</returns>
   bool Save();
+
+  /// <summary>
+  /// Snapshots the current map configuration on the calling thread and writes it
+  /// atomically to disk on a background thread.
+  /// </summary>
+  /// <returns>True if saved successfully</returns>
+  Task<bool> SaveAsync();
 
   /// <summary>
   /// Gets a spawn by its ID.

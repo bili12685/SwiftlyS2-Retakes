@@ -256,18 +256,30 @@ public sealed class AdminMenuHandler
 
     builder.Add(RetakesMenuTheme.Button(
       loc["menu.admin.spawns_save"],
-      ctx =>
+      async ctx =>
       {
-        var pLoc = _core.Translation.GetPlayerLocalizer(ctx.Player);
-        if (_mapConfig.Save())
+        var caller = ctx.Player;
+        var mapName = _mapConfig.LoadedMapName ?? "unknown";
+        var count = _mapConfig.Spawns.Count;
+        var ok = await _mapConfig.SaveAsync();
+        _core.Scheduler.NextTick(() =>
         {
-          _messages.Chat(ctx.Player, pLoc["command.savespawns.saved", _mapConfig.Spawns.Count, _mapConfig.LoadedMapName ?? "unknown"].Colored());
-        }
-        else
-        {
-          _messages.Chat(ctx.Player, pLoc["command.savespawns.failed"].Colored());
-        }
-        return ValueTask.CompletedTask;
+          if (ok)
+          {
+            _spawnManager.SetSpawns(_mapConfig.Spawns);
+          }
+
+          if (!caller.IsValid) return;
+          var pLoc = _core.Translation.GetPlayerLocalizer(caller);
+          if (ok)
+          {
+            _messages.Chat(caller, pLoc["command.savespawns.saved", count, mapName].Colored());
+          }
+          else
+          {
+            _messages.Chat(caller, pLoc["command.savespawns.failed"].Colored());
+          }
+        });
       },
       focusColor: RetakesMenuTheme.AdminAccentColor,
       textColor: RetakesMenuTheme.OnColor));

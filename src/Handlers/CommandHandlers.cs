@@ -538,25 +538,12 @@ public sealed class CommandHandlers
     if (context.IsSentByPlayer && context.Sender is not null && core is not null)
     {
       var caller = context.Sender;
-      core.Scheduler.NextTick(() =>
-      {
-        if (!caller.IsValid) return;
-        var loc = core.Translation.GetPlayerLocalizer(caller);
-        if (_mapConfig.LoadedMapName is null)
-        {
-          _messages.Chat(caller, loc["command.savespawns.no_map_config"].Colored());
-          return;
-        }
-        if (_mapConfig.Save())
-        {
-          _spawnManager.SetSpawns(_mapConfig.Spawns);
-          _messages.Chat(caller, loc["command.savespawns.saved", _mapConfig.Spawns.Count, _mapConfig.LoadedMapName].Colored());
-        }
-        else
-        {
-          _messages.Chat(caller, loc["command.savespawns.failed"].Colored());
-        }
-      });
+      var savedMapName = _mapConfig.LoadedMapName;
+      var savedCount = _mapConfig.Spawns.Count;
+      // Start SaveAsync on the game thread so the in-memory snapshot is taken thread-safely
+      // before JSON serialization and atomic disk write run on the thread pool.
+      var saveTask = _mapConfig.SaveAsync();
+      _ = CompleteSaveSpawnsAsync(core, caller, savedCount, savedMapName, saveTask);
       return;
     }
 
@@ -778,18 +765,8 @@ public sealed class CommandHandlers
     if (context.IsSentByPlayer && context.Sender is not null && core is not null)
     {
       var caller = context.Sender;
-      core.Scheduler.NextTick(() =>
-      {
-        if (!caller.IsValid) return;
-        var loc = core.Translation.GetPlayerLocalizer(caller);
-        if (!_mapConfig.Load(mapName))
-        {
-          _messages.Chat(caller, loc["command.loadcfg.failed", mapName].Colored());
-          return;
-        }
-        _spawnManager.SetSpawns(_mapConfig.Spawns);
-        _messages.Chat(caller, loc["command.loadcfg.loaded", mapName, _mapConfig.Spawns.Count].Colored());
-      });
+      var loadTask = _mapConfig.LoadAsync(mapName);
+      _ = CompleteLoadCfgAsync(core, caller, mapName, loadTask);
       return;
     }
 
@@ -806,16 +783,65 @@ public sealed class CommandHandlers
 
   private void ListCfg(ICommandContext context)
   {
+    var core = _core;
+    if (core is null)
+    {
+      context.Reply(Tr(context, "error.plugin_not_ready"));
+      return;
+    }
+
+    var mapsDir = Path.Combine(core.PluginPath, "resources", "maps");
+
+    if (context.IsSentByPlayer && context.Sender is not null)
+    {
+      var caller = context.Sender;
+      _ = Task.Run(() =>
+      {
+        string resultKey;
+        string? listArg = null;
+        try
+        {
+          if (!Directory.Exists(mapsDir))
+          {
+            resultKey = "command.listcfg.maps_dir_not_found";
+          }
+          else
+          {
+            var files = Directory.GetFiles(mapsDir, "*.json", SearchOption.TopDirectoryOnly)
+              .Select(Path.GetFileNameWithoutExtension)
+              .Where(x => !string.IsNullOrWhiteSpace(x))
+              .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+              .ToList();
+
+            if (files.Count == 0)
+            {
+              resultKey = "command.listcfg.none_found";
+            }
+            else
+            {
+              resultKey = "command.listcfg.list";
+              listArg = string.Join(", ", files);
+            }
+          }
+        }
+        catch
+        {
+          resultKey = "command.listcfg.failed";
+        }
+
+        core.Scheduler.NextTick(() =>
+        {
+          if (!caller.IsValid) return;
+          var loc = core.Translation.GetPlayerLocalizer(caller);
+          var msg = listArg is null ? loc[resultKey] : loc[resultKey, listArg];
+          _messages.Chat(caller, msg.Colored());
+        });
+      });
+      return;
+    }
+
     try
     {
-      var core = _core;
-      if (core is null)
-      {
-        context.Reply(Tr(context, "error.plugin_not_ready"));
-        return;
-      }
-
-      var mapsDir = Path.Combine(core.PluginPath, "resources", "maps");
       if (!Directory.Exists(mapsDir))
       {
         context.Reply(Tr(context, "command.listcfg.maps_dir_not_found"));
@@ -825,7 +851,7 @@ public sealed class CommandHandlers
       var files = Directory.GetFiles(mapsDir, "*.json", SearchOption.TopDirectoryOnly)
         .Select(Path.GetFileNameWithoutExtension)
         .Where(x => !string.IsNullOrWhiteSpace(x))
-        .OrderBy(x => x)
+        .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
         .ToList();
 
       if (files.Count == 0)
@@ -1183,6 +1209,51 @@ public sealed class CommandHandlers
 
     var ok = ExecuteReloadConfig();
     context.Reply(Tr(context, ok ? "command.reloadcfg.success" : "command.reloadcfg.failed"));
+  }
+
+  private async Task CompleteSaveSpawnsAsync(ISwiftlyCore core, IPlayer caller, int savedCount, string savedMapName, Task<bool> saveTask)
+  {
+    var ok = await saveTask.ConfigureAwait(false);
+    core.Scheduler.NextTick(() =>
+    {
+      if (ok)
+      {
+        _spawnManager.SetSpawns(_mapConfig.Spawns);
+      }
+
+      if (!caller.IsValid) return;
+      var loc = core.Translation.GetPlayerLocalizer(caller);
+      if (ok)
+      {
+        _messages.Chat(caller, loc["command.savespawns.saved", savedCount, savedMapName].Colored());
+      }
+      else
+      {
+        _messages.Chat(caller, loc["command.savespawns.failed"].Colored());
+      }
+    });
+  }
+
+  private async Task CompleteLoadCfgAsync(ISwiftlyCore core, IPlayer caller, string mapName, Task<bool> loadTask)
+  {
+    var ok = await loadTask.ConfigureAwait(false);
+    core.Scheduler.NextTick(() =>
+    {
+      if (ok)
+      {
+        _spawnManager.SetSpawns(_mapConfig.Spawns);
+      }
+
+      if (!caller.IsValid) return;
+      var loc = core.Translation.GetPlayerLocalizer(caller);
+      if (!ok)
+      {
+        _messages.Chat(caller, loc["command.loadcfg.failed", mapName].Colored());
+        return;
+      }
+
+      _messages.Chat(caller, loc["command.loadcfg.loaded", mapName, _mapConfig.Spawns.Count].Colored());
+    });
   }
 
   private void DebugQueues(ICommandContext context)

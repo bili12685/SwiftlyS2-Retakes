@@ -21,6 +21,7 @@ public sealed class MapConfigService : IMapConfigService
 
   private List<Spawn> _spawns = new();
   private List<SmokeScenario> _smokeScenarios = new();
+  private readonly SemaphoreSlim _fileIoLock = new(1, 1);
 
   public string? LoadedMapName { get; private set; }
   public IReadOnlyList<Spawn> Spawns => _spawns;
@@ -82,6 +83,56 @@ public sealed class MapConfigService : IMapConfigService
     }
   }
 
+  public async Task<bool> LoadAsync(string mapName)
+  {
+    if (string.IsNullOrWhiteSpace(mapName))
+    {
+      await _core.Scheduler.NextTickAsync(Reset);
+      return false;
+    }
+
+    var mapPath = Path.Combine(_core.PluginPath, "resources", "maps", $"{mapName}.json");
+
+    MapConfig? config;
+    try
+    {
+      config = await Task.Run(() =>
+      {
+        if (!File.Exists(mapPath))
+        {
+          return null;
+        }
+
+        var json = File.ReadAllText(mapPath);
+        return JsonSerializer.Deserialize<MapConfig>(json, _jsonOptions);
+      }).ConfigureAwait(false);
+    }
+    catch (Exception ex)
+    {
+      _core.Logger.LogPluginError(ex, "Retakes: Failed to load map config for {Map} from {Path}", mapName, mapPath);
+      await _core.Scheduler.NextTickAsync(Reset);
+      return false;
+    }
+
+    if (config is null)
+    {
+      _core.Logger.LogPluginWarning("Retakes: Map config not found or could not be parsed: {Path}", mapPath);
+      await _core.Scheduler.NextTickAsync(Reset);
+      return false;
+    }
+
+    await _core.Scheduler.NextTickAsync(() =>
+    {
+      LoadedMapName = mapName;
+      _spawns = config.Spawns;
+      _smokeScenarios = config.SmokeScenarios ?? new();
+      EnsureSmokeScenarioIds();
+      _core.Logger.LogPluginInformation("Retakes: Loaded {Count} spawns and {SmokeCount} smoke scenarios for map {Map}", Spawns.Count, _smokeScenarios.Count, mapName);
+    });
+
+    return true;
+  }
+
   public bool Save()
   {
     if (string.IsNullOrWhiteSpace(LoadedMapName))
@@ -90,22 +141,105 @@ public sealed class MapConfigService : IMapConfigService
       return false;
     }
 
-    var mapPath = Path.Combine(_core.PluginPath, "resources", "maps", $"{LoadedMapName}.json");
+    var mapName = LoadedMapName;
+    var mapPath = Path.Combine(_core.PluginPath, "resources", "maps", $"{mapName}.json");
+    var config = CreateSnapshotConfig();
 
+    _fileIoLock.Wait();
     try
     {
-      var config = new MapConfig { Spawns = _spawns, SmokeScenarios = _smokeScenarios };
-      var json = JsonSerializer.Serialize(config, _jsonOptions);
-      File.WriteAllText(mapPath, json);
-
-      _core.Logger.LogPluginInformation("Retakes: Saved {Count} spawns for map {Map}", _spawns.Count, LoadedMapName);
+      WriteConfigAtomically(mapPath, config);
+      _core.Logger.LogPluginInformation("Retakes: Saved {Count} spawns for map {Map}", config.Spawns.Count, mapName);
       return true;
     }
     catch (Exception ex)
     {
-      _core.Logger.LogPluginError(ex, "Retakes: Failed to save map config for {Map} to {Path}", LoadedMapName, mapPath);
+      _core.Logger.LogPluginError(ex, "Retakes: Failed to save map config for {Map} to {Path}", mapName, mapPath);
       return false;
     }
+    finally
+    {
+      _fileIoLock.Release();
+    }
+  }
+
+  public async Task<bool> SaveAsync()
+  {
+    if (string.IsNullOrWhiteSpace(LoadedMapName))
+    {
+      _core.Logger.LogPluginWarning("Retakes: Cannot save - no map loaded");
+      return false;
+    }
+
+    // Snapshot on the calling (game) thread so background serialization never races with edits.
+    var mapName = LoadedMapName;
+    var mapPath = Path.Combine(_core.PluginPath, "resources", "maps", $"{mapName}.json");
+    var config = CreateSnapshotConfig();
+
+    await _fileIoLock.WaitAsync().ConfigureAwait(false);
+    try
+    {
+      await Task.Run(() => WriteConfigAtomically(mapPath, config)).ConfigureAwait(false);
+      _core.Logger.LogPluginInformation("Retakes: Saved {Count} spawns for map {Map}", config.Spawns.Count, mapName);
+      return true;
+    }
+    catch (Exception ex)
+    {
+      _core.Logger.LogPluginError(ex, "Retakes: Failed to save map config for {Map} to {Path}", mapName, mapPath);
+      return false;
+    }
+    finally
+    {
+      _fileIoLock.Release();
+    }
+  }
+
+  private MapConfig CreateSnapshotConfig()
+  {
+    var spawnsCopy = new List<Spawn>(_spawns.Count);
+    for (var i = 0; i < _spawns.Count; i++)
+    {
+      var s = _spawns[i];
+      spawnsCopy.Add(new Spawn
+      {
+        Id = s.Id,
+        Vector = s.Vector,
+        QAngle = s.QAngle,
+        Team = s.Team,
+        Bombsite = s.Bombsite,
+        CanBePlanter = s.CanBePlanter,
+        Name = s.Name
+      });
+    }
+
+    var smokesCopy = new List<SmokeScenario>(_smokeScenarios.Count);
+    for (var i = 0; i < _smokeScenarios.Count; i++)
+    {
+      var sm = _smokeScenarios[i];
+      smokesCopy.Add(new SmokeScenario
+      {
+        Id = sm.Id,
+        Vector = sm.Vector,
+        Bombsite = sm.Bombsite,
+        Name = sm.Name
+      });
+    }
+
+    return new MapConfig { Spawns = spawnsCopy, SmokeScenarios = smokesCopy };
+  }
+
+  private void WriteConfigAtomically(string mapPath, MapConfig config)
+  {
+    var dir = Path.GetDirectoryName(mapPath);
+    if (!string.IsNullOrWhiteSpace(dir))
+    {
+      Directory.CreateDirectory(dir);
+    }
+
+    var json = JsonSerializer.Serialize(config, _jsonOptions);
+    var tmpPath = $"{mapPath}.tmp";
+    File.WriteAllText(tmpPath, json);
+    File.Move(tmpPath, mapPath, overwrite: true);
   }
 
   public Spawn? GetSpawnById(int id)

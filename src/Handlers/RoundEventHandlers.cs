@@ -536,7 +536,22 @@ public sealed class RoundEventHandlers
       return HookResult.Continue;
     }
 
-    _breaker?.HandleRoundStart();
+    if (_breaker is not null)
+    {
+      if (core is not null)
+      {
+        var breaker = _breaker;
+        core.Scheduler.StopOnMapChange(core.Scheduler.DelayBySeconds(0.2f, () =>
+        {
+          if (!_state.RoundLive) return;
+          breaker.HandleRoundStart();
+        }));
+      }
+      else
+      {
+        _breaker.HandleRoundStart();
+      }
+    }
 
     // Lock teams for mid-round protection
     if (_config.Config.Queue.Enabled)
@@ -590,17 +605,38 @@ public sealed class RoundEventHandlers
     }
 
     var roundType = _allocation.CurrentRoundType ?? RoundType.FullBuy;
-    _announcement.AnnounceBombsite(bombsite, roundType, _state.LastWinner);
-
+    var lastWinner = _state.LastWinner;
+    string? planterSiteName = null;
     if (_spawnManager.TryGetAssignedPlanter(out _, out var planterSpawn) && !string.IsNullOrEmpty(planterSpawn.Name))
     {
-      _announcement.AnnouncePlantSite(planterSpawn.Name);
+      planterSiteName = planterSpawn.Name;
     }
 
     _buyMenu.OnRoundTypeSelected();
 
-    // Announce smoke scenario last
-    AnnounceSmokeScenario(bombsite, shouldSpawnSmokes, chosenScenario);
+    // Stagger non-critical start-of-round announcements by 1 tick to smooth the OnRoundStart CPU spike.
+    if (core is not null)
+    {
+      core.Scheduler.NextTick(() =>
+      {
+        if (!_state.RoundLive) return;
+        _announcement.AnnounceBombsite(bombsite, roundType, lastWinner);
+        if (planterSiteName is not null)
+        {
+          _announcement.AnnouncePlantSite(planterSiteName);
+        }
+        AnnounceSmokeScenario(bombsite, shouldSpawnSmokes, chosenScenario);
+      });
+    }
+    else
+    {
+      _announcement.AnnounceBombsite(bombsite, roundType, lastWinner);
+      if (planterSiteName is not null)
+      {
+        _announcement.AnnouncePlantSite(planterSiteName);
+      }
+      AnnounceSmokeScenario(bombsite, shouldSpawnSmokes, chosenScenario);
+    }
 
     return HookResult.Continue;
   }
