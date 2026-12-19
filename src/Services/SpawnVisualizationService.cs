@@ -12,7 +12,7 @@ namespace SwiftlyS2_Retakes.Services;
 
 public sealed class SpawnVisualizationService : ISpawnVisualizationService
 {
-  private const long OrientationUpdateIntervalMs = 100L;
+  private const float OrientationUpdateIntervalSeconds = 0.1f;
   private const float ViewerMoveThresholdSq = 4.0f;
 
   private readonly ILogger _logger;
@@ -27,7 +27,7 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
   private readonly List<int> _staleViewersScratch = new();
 
   private bool _handlersRegistered;
-  private long _lastOrientationUpdateMs;
+  private CancellationTokenSource? _orientationTimerCts;
 
   public SpawnVisualizationService(ILogger logger, ISwiftlyCore core)
   {
@@ -37,18 +37,32 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
 
   private void EnsureHandlersRegistered()
   {
-    if (_handlersRegistered) return;
-    _core.Event.OnTick += OnTick;
-    _core.Event.OnClientDisconnected += OnClientDisconnected;
-    _handlersRegistered = true;
+    if (!_handlersRegistered)
+    {
+      _core.Event.OnClientDisconnected += OnClientDisconnected;
+      _handlersRegistered = true;
+    }
+
+    if (_orientationTimerCts is null || _orientationTimerCts.IsCancellationRequested)
+    {
+      _orientationTimerCts?.Dispose();
+      _orientationTimerCts = _core.Scheduler.DelayAndRepeatBySeconds(
+        OrientationUpdateIntervalSeconds,
+        OrientationUpdateIntervalSeconds,
+        UpdateLabelOrientations);
+      _core.Scheduler.StopOnMapChange(_orientationTimerCts);
+    }
   }
 
   private void UnregisterHandlersIfNotNeeded()
   {
-    if (!_handlersRegistered) return;
     if (_activeViewers.Count != 0) return;
 
-    _core.Event.OnTick -= OnTick;
+    _orientationTimerCts?.Cancel();
+    _orientationTimerCts?.Dispose();
+    _orientationTimerCts = null;
+
+    if (!_handlersRegistered) return;
     _core.Event.OnClientDisconnected -= OnClientDisconnected;
     _handlersRegistered = false;
   }
@@ -87,13 +101,9 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
     }
   }
 
-  private void OnTick()
+  private void UpdateLabelOrientations()
   {
     if (_activeViewers.Count == 0) return;
-
-    var nowMs = Environment.TickCount64;
-    if (nowMs - _lastOrientationUpdateMs < OrientationUpdateIntervalMs) return;
-    _lastOrientationUpdateMs = nowMs;
 
     _staleViewersScratch.Clear();
 
@@ -301,7 +311,6 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
     _lastViewerPositions.Clear();
     _textPositions.Clear();
     _activeViewers.Clear();
-    _lastOrientationUpdateMs = 0;
     UnregisterHandlersIfNotNeeded();
   }
 

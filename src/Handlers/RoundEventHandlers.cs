@@ -147,10 +147,10 @@ public sealed class RoundEventHandlers
     if (core is null) return HookResult.Continue;
 
     // Warmup-end can fire before CCSGameRules.WarmupPeriod flips, so delay slightly.
-    core.Scheduler.DelayBySeconds(1.0f, () =>
+    core.Scheduler.StopOnMapChange(core.Scheduler.DelayBySeconds(1.0f, () =>
     {
       _config.ApplyToConvars(restartGame: false);
-    });
+    }));
 
     return HookResult.Continue;
   }
@@ -168,15 +168,9 @@ public sealed class RoundEventHandlers
       return;
     }
 
-    var players = core.PlayerManager.GetAllPlayers()
-      .Where(p => p is not null && p.IsValid)
-      .Where(p => (Team)p.Controller.TeamNum == Team.T)
-      .ToList();
-
-    if (players.Count == 0) return;
-
-    foreach (var player in players)
+    foreach (var player in core.PlayerManager.GetT())
     {
+      if (player is null || !player.IsValid) continue;
       var loc = core.Translation.GetPlayerLocalizer(player);
       if (!shouldSpawnSmokes || chosenScenario is null)
       {

@@ -634,7 +634,7 @@ public sealed class QueueService : IQueueService
     // next world update) also lets the engine settle out of any transitional
     // freeze/round-start state that has been observed to crash TerminateRound when
     // the round has only just been reset.
-    _core.Scheduler.DelayBySeconds(0.25f, () =>
+    _core.Scheduler.StopOnMapChange(_core.Scheduler.DelayBySeconds(0.25f, () =>
     {
       // Re-validate state on the main thread — round may have already ended, restarted,
       // or entered warmup between scheduling and execution.
@@ -674,7 +674,7 @@ public sealed class QueueService : IQueueService
           }
         }
       }
-    });
+    }));
   }
 
   public void SetRoundTeams()

@@ -61,7 +61,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
       return null;
     }
 
-    _core.Scheduler.DelayBySeconds(0.1f, () =>
+    _core.Scheduler.StopOnMapChange(_core.Scheduler.DelayBySeconds(0.1f, () =>
     {
       try
       {
@@ -77,7 +77,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
       {
         _logger.LogPluginError(ex, "Retakes: Failed to spawn smoke scenario by ID {Id} at {Position}", scenario.Id, scenario.Vector);
       }
-    });
+    }));
 
     return scenario;
   }
@@ -98,7 +98,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
 
     var chosen = scenarios[Random.Shared.Next(0, scenarios.Count)];
 
-    _core.Scheduler.DelayBySeconds(0.5f, () =>
+    _core.Scheduler.StopOnMapChange(_core.Scheduler.DelayBySeconds(0.5f, () =>
     {
       try
       {
@@ -116,7 +116,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
       {
         _logger.LogPluginError(ex, "Retakes: Failed to spawn smoke scenario ID {Id} at {Position}", chosen.Id, chosen.Vector);
       }
-    });
+    }));
 
     return chosen;
   }
@@ -127,9 +127,19 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
     {
       var detonationPos = scenario.Position;
 
-      var thrower = _core.PlayerManager.GetAllPlayers()
-        .FirstOrDefault(p => p.IsValid && p.Controller.PawnIsAlive && p.PlayerPawn is not null && p.PlayerPawn.IsValid &&
-                             ((Team)p.Controller.TeamNum == Team.T || (Team)p.Controller.TeamNum == Team.CT));
+      IPlayer? thrower = null;
+      foreach (var p in _core.PlayerManager.GetAlive())
+      {
+        if (p is not null && p.IsValid && p.PlayerPawn is not null && p.PlayerPawn.IsValid)
+        {
+          var pTeam = (Team)p.Controller.TeamNum;
+          if (pTeam == Team.T || pTeam == Team.CT)
+          {
+            thrower = p;
+            break;
+          }
+        }
+      }
 
       var ownerPawn = thrower?.PlayerPawn;
       var team = thrower is null ? Team.CT : (Team)thrower.Controller.TeamNum;
@@ -182,7 +192,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
       var fallbackParticle = (_smokeFallbackParticle.Value ?? string.Empty).Trim();
       if (!string.IsNullOrEmpty(fallbackParticle) || LoggingToggle.DebugEnabled)
       {
-        _core.Scheduler.DelayBySeconds(2.0f, () =>
+        _core.Scheduler.StopOnMapChange(_core.Scheduler.DelayBySeconds(2.0f, () =>
         {
           if (!smokeProjectile.IsValid) return;
 
@@ -212,7 +222,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
               scenario.Vector,
               fallbackParticle);
           }
-        });
+        }));
       }
 
       _logger.LogPluginDebug("Retakes: Smoke grenade spawned at {Position} (forced detonation)", scenario.Vector);

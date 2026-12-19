@@ -295,11 +295,11 @@ public sealed class AdminMenuHandler
     _core.Engine.ExecuteCommand("mp_warmuptime 999999");
     _core.Engine.ExecuteCommand("mp_warmup_start");
 
-    _core.Scheduler.DelayBySeconds(1.0f, () =>
+    _core.Scheduler.StopOnMapChange(_core.Scheduler.DelayBySeconds(1.0f, () =>
     {
       if (_state.ShowingSpawnsForBombsite is null) return;
       _spawnViz.ShowSpawnsAndSmokes(_mapConfig.Spawns, _mapConfig.SmokeScenarios, bombsite);
-    });
+    }));
 
     var loc = _core.Translation.GetPlayerLocalizer(player);
     _messages.Chat(player, loc["command.editspawns.start", bombsite].Colored());
@@ -314,10 +314,10 @@ public sealed class AdminMenuHandler
     _core.Engine.ExecuteCommand("mp_warmup_pausetimer 0");
     _core.Engine.ExecuteCommand("mp_warmup_end");
 
-    _core.Scheduler.DelayBySeconds(1.0f, () =>
+    _core.Scheduler.StopOnMapChange(_core.Scheduler.DelayBySeconds(1.0f, () =>
     {
       _config.ApplyToConvars(false);
-    });
+    }));
 
     // Reload from disk so external edits apply immediately without server restart.
     if (_mapConfig.LoadedMapName is not null && _mapConfig.Load(_mapConfig.LoadedMapName))

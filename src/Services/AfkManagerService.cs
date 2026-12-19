@@ -34,8 +34,9 @@ public sealed class AfkManagerService : IAfkManagerService
 
   private readonly Dictionary<ulong, AfkState> _states = new();
 
-  private bool _tickHandlerRegistered;
-  private long _lastScanTickMs;
+  private bool _handlersRegistered;
+  private CancellationTokenSource? _scanTimerCts;
+  private int _scanIntervalSeconds;
 
   public AfkManagerService(ISwiftlyCore core, ILogger logger, IRetakesConfigService config)
   {
@@ -46,22 +47,37 @@ public sealed class AfkManagerService : IAfkManagerService
 
   public void Register()
   {
-    if (_tickHandlerRegistered) return;
     if (!_config.Config.AfkManager.Enabled) return;
 
-    _core.Event.OnTick += OnTick;
-    _core.Event.OnClientDisconnected += OnClientDisconnected;
-    _core.GameHooks.Controller.ProcessUsercmds.Pre += OnClientProcessUsercmds;
-    _tickHandlerRegistered = true;
+    var intervalSec = Math.Max(MinimumConfigValue, _config.Config.AfkManager.CheckIntervalSeconds);
+
+    if (!_handlersRegistered)
+    {
+      _core.Event.OnClientDisconnected += OnClientDisconnected;
+      _core.GameHooks.Controller.ProcessUsercmds.Pre += OnClientProcessUsercmds;
+      _handlersRegistered = true;
+    }
+
+    if (_scanTimerCts is null || _scanTimerCts.IsCancellationRequested || _scanIntervalSeconds != intervalSec)
+    {
+      _scanTimerCts?.Cancel();
+      _scanTimerCts?.Dispose();
+      _scanIntervalSeconds = intervalSec;
+      _scanTimerCts = _core.Scheduler.DelayAndRepeatBySeconds(intervalSec, intervalSec, OnAfkScanTick);
+    }
   }
 
   public void Unregister()
   {
-    if (!_tickHandlerRegistered) return;
-    _core.Event.OnTick -= OnTick;
+    _scanTimerCts?.Cancel();
+    _scanTimerCts?.Dispose();
+    _scanTimerCts = null;
+    _scanIntervalSeconds = 0;
+
+    if (!_handlersRegistered) return;
     _core.Event.OnClientDisconnected -= OnClientDisconnected;
     _core.GameHooks.Controller.ProcessUsercmds.Pre -= OnClientProcessUsercmds;
-    _tickHandlerRegistered = false;
+    _handlersRegistered = false;
     _states.Clear();
   }
 
@@ -126,7 +142,7 @@ public sealed class AfkManagerService : IAfkManagerService
     }
   }
 
-  private void OnTick()
+  private void OnAfkScanTick()
   {
     try
     {
@@ -138,15 +154,6 @@ public sealed class AfkManagerService : IAfkManagerService
       }
 
       var nowMs = Environment.TickCount64;
-      var checkIntervalSec = Math.Max(MinimumConfigValue, cfg.CheckIntervalSeconds);
-      
-      if (nowMs - _lastScanTickMs < checkIntervalSec * MillisecondsPerSecond)
-      {
-        return;
-      }
-
-      _lastScanTickMs = nowMs;
-
       var idleBeforeSpecMs = Math.Max(MinimumConfigValue, cfg.IdleSecondsBeforeSpectator) * MillisecondsPerSecond;
       var specBeforeKickMs = Math.Max(MinimumConfigValue, cfg.SpectatorSecondsBeforeKick) * MillisecondsPerSecond;
       var kickReason = string.IsNullOrWhiteSpace(cfg.KickReason) ? "Kicked for being AFK" : cfg.KickReason.Trim();

@@ -78,9 +78,7 @@ public sealed class AutoPlantService : IAutoPlantService
         IPlayer? eventPlanter = null;
         if (assignedPlanterSteamId is not null)
         {
-          eventPlanter = _core.PlayerManager.GetAllPlayers().FirstOrDefault(p =>
-            p.IsValid
-            && p.SteamID == assignedPlanterSteamId.Value);
+          eventPlanter = _core.PlayerManager.GetPlayerFromSteamId(assignedPlanterSteamId.Value);
 
           if (eventPlanter is null || !eventPlanter.IsValid)
           {
@@ -93,7 +91,7 @@ public sealed class AutoPlantService : IAutoPlantService
           {
             if (attempt < maxAttempts)
             {
-              _core.Scheduler.DelayBySeconds(0.1f, () => Attempt(attempt + 1));
+              _core.Scheduler.StopOnMapChange(_core.Scheduler.DelayBySeconds(0.1f, () => Attempt(attempt + 1)));
               return;
             }
 
@@ -107,14 +105,26 @@ public sealed class AutoPlantService : IAutoPlantService
 
         if (eventPlanter is null)
         {
-          var players = _core.PlayerManager.GetAllPlayers();
-          eventPlanter = players.FirstOrDefault(p =>
-            p.IsValid
-            && p.Controller.PawnIsAlive
-            && (Team)p.Controller.TeamNum == Team.T)
-            ?? players.FirstOrDefault(p =>
-              p.IsValid
-              && p.Controller.PawnIsAlive);
+          foreach (var p in _core.PlayerManager.GetTAlive())
+          {
+            if (p is not null && p.IsValid)
+            {
+              eventPlanter = p;
+              break;
+            }
+          }
+
+          if (eventPlanter is null)
+          {
+            foreach (var p in _core.PlayerManager.GetAlive())
+            {
+              if (p is not null && p.IsValid)
+              {
+                eventPlanter = p;
+                break;
+              }
+            }
+          }
 
           if (eventPlanter is not null && eventPlanter.IsValid && eventPlanter.Pawn is null)
           {
@@ -253,7 +263,7 @@ public sealed class AutoPlantService : IAutoPlantService
       }
     }
 
-    _core.Scheduler.DelayBySeconds(0.1f, () => Attempt(0));
+    _core.Scheduler.StopOnMapChange(_core.Scheduler.DelayBySeconds(0.1f, () => Attempt(0)));
   }
 
   private void RemoveAllC4Weapons()
