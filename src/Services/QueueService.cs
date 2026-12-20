@@ -255,13 +255,7 @@ public sealed class QueueService : IQueueService
           _activePlayers.Remove(steamId);
           EnqueuePlayer(steamId);
 
-          // Kill and move to spectator
-          if (player.Controller.PawnIsAlive && player.Pawn is not null)
-          {
-            player.Pawn.CommitSuicide(false, true);
-          }
-
-          player.ChangeTeam(Team.Spectator);
+          MoveQueuedPlayerToSpectatorNextTick(player, steamId);
           return HookResult.Handled;
         }
       }
@@ -292,19 +286,19 @@ public sealed class QueueService : IQueueService
 
       if (!isWarmup && toTeam != Team.Spectator)
       {
-        if (player.Controller.PawnIsAlive && player.Pawn is not null)
-        {
-          player.Pawn.CommitSuicide(false, true);
-        }
-
-        player.ChangeTeam(Team.Spectator);
+        MoveQueuedPlayerToSpectatorNextTick(player, steamId);
         return HookResult.Stop;
       }
     }
 
-    // Player is already queued and tries to join T/CT — block until next round
+    // Player is already queued and tries to join T/CT — keep in spectator until next round
     if (toTeam == Team.T || toTeam == Team.CT)
     {
+      var rules = _core.EntitySystem.GetGameRules();
+      if (rules is null || !rules.WarmupPeriod)
+      {
+        MoveQueuedPlayerToSpectatorNextTick(player, steamId);
+      }
       CheckRoundDone();
       return HookResult.Stop;
     }
@@ -351,9 +345,7 @@ public sealed class QueueService : IQueueService
         if (player is null || !player.IsValid) continue;
 
         MarkActive(player.SteamID);
-        _state.BeginTeamChangeBypass();
-        try { player.SwitchTeam(Team.CT); }
-        finally { _state.EndTeamChangeBypass(); }
+        MoveToPlayingTeam(player, Team.CT);
         _logger.LogInformation("QueueService: Moved {Name} from queue to active", player.Controller.PlayerName);
       }
     }
@@ -416,9 +408,14 @@ public sealed class QueueService : IQueueService
     }
 
     // Sync _activePlayers with reality: adopt any team players the plugin has not seen
+    // (skip players already in the waiting queue whose NextTick move to Spectator hasn't run yet).
     for (var i = 0; i < _teamPlayersScratch.Count; i++)
     {
-      MarkActive(_teamPlayersScratch[i].SteamID);
+      var sid = _teamPlayersScratch[i].SteamID;
+      if (!_queuePlayers.ContainsKey(sid))
+      {
+        MarkActive(sid);
+      }
     }
 
     if (_teamPlayersScratch.Count <= cfg.MaxPlayers)
@@ -516,13 +513,61 @@ public sealed class QueueService : IQueueService
       _messages.Chat(replaceablePlayer, replaceableLoc["queue.moved_out", vipPlayer.Controller.PlayerName]);
 
       MarkActive(vipPlayer.SteamID);
-      _state.BeginTeamChangeBypass();
-      try { vipPlayer.SwitchTeam(Team.CT); }
-      finally { _state.EndTeamChangeBypass(); }
+      MoveToPlayingTeam(vipPlayer, Team.CT);
       var vipLoc = _core.Translation.GetPlayerLocalizer(vipPlayer);
       _messages.Chat(vipPlayer, vipLoc["queue.moved_in", replaceablePlayer.Controller.PlayerName]);
 
       _logger.LogInformation("QueueService: VIP {Vip} replaced {Replaced}", vipPlayer.Controller.PlayerName, replaceablePlayer.Controller.PlayerName);
+    }
+  }
+
+  /// <summary>
+  /// Defers moving a queued player to Spectator to <c>NextTick</c> so it runs AFTER CS2's outer
+  /// <c>ChangeTeam</c> / <c>EventPlayerTeam</c> finishes (avoids leaving <c>m_iTeamNum</c> and
+  /// <c>m_iPendingTeamNum</c> desynced).
+  /// </summary>
+  private void MoveQueuedPlayerToSpectatorNextTick(IPlayer player, ulong steamId)
+  {
+    _core.Scheduler.NextTick(() =>
+    {
+      if (player is null || !player.IsValid || !IsQueued(steamId)) return;
+      if ((Team)player.Controller.TeamNum == Team.Spectator) return;
+
+      if (player.Controller.PawnIsAlive && player.Pawn is not null)
+      {
+        player.Pawn.CommitSuicide(false, true);
+      }
+
+      _state.BeginTeamChangeBypass();
+      try { player.ChangeTeam(Team.Spectator); }
+      finally { _state.EndTeamChangeBypass(); }
+    });
+  }
+
+  /// <summary>
+  /// Moves a player onto a playing team (T/CT). Uses <see cref="IPlayer.ChangeTeam"/> when
+  /// transitioning out of Spectator/Unassigned so CS2 clears observer/pending-spectator state
+  /// (calling SwitchTeam from Spectator leaves m_iPendingTeamNum=1 and makes OnPreResetRound
+  /// immediately kick the player back to Spectator).
+  /// </summary>
+  private void MoveToPlayingTeam(IPlayer player, Team targetTeam)
+  {
+    var currentTeam = (Team)player.Controller.TeamNum;
+    _state.BeginTeamChangeBypass();
+    try
+    {
+      if (currentTeam == Team.Spectator || currentTeam == Team.None)
+      {
+        player.ChangeTeam(targetTeam);
+      }
+      else if (currentTeam != targetTeam)
+      {
+        player.SwitchTeam(targetTeam);
+      }
+    }
+    finally
+    {
+      _state.EndTeamChangeBypass();
     }
   }
 

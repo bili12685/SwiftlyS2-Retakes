@@ -754,7 +754,9 @@ public sealed class RoundEventHandlers
           if (team != Team.Spectator && team != Team.None) continue;
 
           var target = tCount <= ctCount ? Team.T : Team.CT;
-          p.SwitchTeam(target);
+          _state.BeginTeamChangeBypass();
+          try { p.ChangeTeam(target); }
+          finally { _state.EndTeamChangeBypass(); }
 
           if (target == Team.T) tCount++;
           else ctCount++;
