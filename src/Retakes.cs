@@ -53,6 +53,7 @@ public partial class SwiftlyS2_Retakes : BasePlugin
     private ISoloBotService? _soloBot;
     private IAfkManagerService? _afkManager;
     private IGameMessageSuppressionService? _gameMsgSuppression;
+    private IPerformanceMonitorService? _perfMonitor;
     private WeaponCatalogHelper? _weaponCatalog;
     private IRetakesMenuService? _menuService;
 
@@ -176,6 +177,7 @@ public partial class SwiftlyS2_Retakes : BasePlugin
         _soloBot = _serviceProvider.GetRequiredService<ISoloBotService>();
         _afkManager = _serviceProvider.GetRequiredService<IAfkManagerService>();
         _gameMsgSuppression = _serviceProvider.GetRequiredService<IGameMessageSuppressionService>();
+        _perfMonitor = _serviceProvider.GetRequiredService<IPerformanceMonitorService>();
         _weaponCatalog = _serviceProvider.GetRequiredService<WeaponCatalogHelper>();
         _menuService = _serviceProvider.GetRequiredService<IRetakesMenuService>();
 
@@ -187,16 +189,17 @@ public partial class SwiftlyS2_Retakes : BasePlugin
 
         _roundEventHandlers = new RoundEventHandlers(
           _pawnLifecycle, _spawnManager, _state, _config, _soloBot, _announcement,
-          _messages, _allocation, _autoPlant, _clutch, _damageReport, _breaker, random, _queue, _buyMenu, _smokeScenario);
+          _messages, _allocation, _autoPlant, _clutch, _damageReport, _breaker, random, _queue, _buyMenu, _smokeScenario, _perfMonitor);
 
         _playerEventHandlers = new PlayerEventHandlers(
           _pawnLifecycle, _clutch, _prefs, _state, _config, _queue, _damageReport, _soloBot, _allocation, _spawnManager);
 
         _commandHandlers = new CommandHandlers(
-                    _mapConfig, _spawnManager, _pawnLifecycle, _spawnViz, _state, _prefs, _config, _weaponAliasConfig, _smokeScenario, _allocation, _messages, _afkManager, _weaponCatalog, _menuService);
+                    _mapConfig, _spawnManager, _pawnLifecycle, _spawnViz, _state, _prefs, _config, _weaponAliasConfig, _smokeScenario, _allocation, _messages, _afkManager, _weaponCatalog, _menuService, _perfMonitor);
 
         _mapEventHandlers = new MapEventHandlers(mapName =>
         {
+            _spawnViz!.HideSpawns();
             _pawnLifecycle!.Reset();
             _state!.ResetMatchState();
             _queue!.Reset();
@@ -219,6 +222,7 @@ public partial class SwiftlyS2_Retakes : BasePlugin
         _antiTeamFlash.Register();
         _afkManager.Register();
         _gameMsgSuppression.Register();
+        _perfMonitor.Register();
         _roundEventHandlers.Register(Core);
         _playerEventHandlers.Register(Core);
         _commandHandlers.Register(Core);
@@ -274,6 +278,7 @@ public partial class SwiftlyS2_Retakes : BasePlugin
         if (_commandHandlers is not null) _commandHandlers.Unregister(Core);
         if (_buyMenu is not null) _buyMenu.Unregister();
         if (_afkManager is not null) _afkManager.Unregister();
+        if (_perfMonitor is not null) _perfMonitor.Unregister();
 
         // Clear handler references
         _mapEventHandlers = null;
@@ -305,6 +310,7 @@ public partial class SwiftlyS2_Retakes : BasePlugin
         _soloBot = null;
         _afkManager = null;
         _gameMsgSuppression = null;
+        _perfMonitor = null;
         _weaponCatalog = null;
         _menuService = null;
 

@@ -33,6 +33,7 @@ public sealed class CommandHandlers
   private readonly IAfkManagerService _afkManager;
   private readonly WeaponCatalogHelper _weaponCatalog;
   private readonly IRetakesMenuService _menuService;
+  private readonly IPerformanceMonitorService _perf;
 
   private readonly IMessageService _messages;
   private readonly List<Guid> _commandGuids = new();
@@ -52,7 +53,8 @@ public sealed class CommandHandlers
     IMessageService messages,
     IAfkManagerService afkManager,
     WeaponCatalogHelper weaponCatalog,
-    IRetakesMenuService menuService
+    IRetakesMenuService menuService,
+    IPerformanceMonitorService perf
   )
   {
     _mapConfig = mapConfig;
@@ -69,6 +71,7 @@ public sealed class CommandHandlers
     _afkManager = afkManager;
     _weaponCatalog = weaponCatalog;
     _menuService = menuService;
+    _perf = perf;
   }
 
   public void Register(ISwiftlyCore core)
@@ -112,6 +115,7 @@ public sealed class CommandHandlers
     // user saw "enabled" then "disabled" flicker). Same pattern as !scout /
     // !ssg / !ssg08 / !sniper — they only exist in the alias loop.
     _commandGuids.Add(core.Command.RegisterCommand("reloadcfg", ReloadCfg, registerRaw: true, permission: RetakesPermissions.Root));
+    _commandGuids.Add(core.Command.RegisterCommand("perfdebug", PerfDebug, registerRaw: true, permission: RetakesPermissions.Root));
 
     _commandGuids.Add(core.Command.RegisterCommand("debugqueues", DebugQueues, registerRaw: true));
 
@@ -250,11 +254,11 @@ public sealed class CommandHandlers
     core.Engine.ExecuteCommand("mp_warmuptime 999999");
     core.Engine.ExecuteCommand("mp_warmup_start");
 
-    core.Scheduler.StopOnMapChange(core.Scheduler.DelayBySeconds(1.0f, () =>
+    core.Scheduler.DelayBySeconds(1.0f, () =>
     {
       if (_state.ShowingSpawnsForBombsite is null) return;
       _spawnViz.ShowSpawnsAndSmokes(_mapConfig.Spawns, _mapConfig.SmokeScenarios, bombsite);
-    }));
+    });
 
     context.Reply(Tr(context, "command.editspawns.start", bombsite));
     context.Reply(Tr(context, "command.editspawns.commands"));
@@ -278,10 +282,10 @@ public sealed class CommandHandlers
       core.Engine.ExecuteCommand("mp_warmup_end");
 
       // Ensure config is re-applied after leaving edit mode (warmup end)
-      core.Scheduler.StopOnMapChange(core.Scheduler.DelayBySeconds(1.0f, () =>
+      core.Scheduler.DelayBySeconds(1.0f, () =>
       {
         _config.ApplyToConvars(false);
-      }));
+      });
 
       // Reload from disk so external edits (e.g. spawn names) apply immediately without server restart.
       if (_mapConfig.LoadedMapName is not null && _mapConfig.Load(_mapConfig.LoadedMapName))
@@ -417,11 +421,11 @@ public sealed class CommandHandlers
 
     // Refresh visualization
     _spawnViz.HideSpawns();
-    core.Scheduler.StopOnMapChange(core.Scheduler.DelayBySeconds(0.5f, () =>
+    core.Scheduler.DelayBySeconds(0.5f, () =>
     {
       if (_state.ShowingSpawnsForBombsite is null) return;
       _spawnViz.ShowSpawnsAndSmokes(_mapConfig.Spawns, _mapConfig.SmokeScenarios, _state.ShowingSpawnsForBombsite.Value);
-    }));
+    });
 
     var planterText = canBePlanter ? " (planter)" : "";
     context.Reply(Tr(context, "command.addspawn.added", newId, team, finalBombsite, planterText));
@@ -471,11 +475,11 @@ public sealed class CommandHandlers
 
     // Refresh visualization
     _spawnViz.HideSpawns();
-    core.Scheduler.StopOnMapChange(core.Scheduler.DelayBySeconds(0.5f, () =>
+    core.Scheduler.DelayBySeconds(0.5f, () =>
     {
       if (_state.ShowingSpawnsForBombsite is null) return;
       _spawnViz.ShowSpawnsAndSmokes(_mapConfig.Spawns, _mapConfig.SmokeScenarios, _state.ShowingSpawnsForBombsite.Value);
-    }));
+    });
 
     context.Reply(Tr(context, "command.remove.removed", id));
     context.Reply(Tr(context, "spawns.save_hint"));
@@ -614,11 +618,11 @@ public sealed class CommandHandlers
     var newSmokeId = _mapConfig.AddSmokeScenario(position.Value, targetSite, name);
 
     _spawnViz.HideSpawns();
-    core.Scheduler.StopOnMapChange(core.Scheduler.DelayBySeconds(0.5f, () =>
+    core.Scheduler.DelayBySeconds(0.5f, () =>
     {
       if (_state.ShowingSpawnsForBombsite is null) return;
       _spawnViz.ShowSpawnsAndSmokes(_mapConfig.Spawns, _mapConfig.SmokeScenarios, _state.ShowingSpawnsForBombsite.Value);
-    }));
+    });
 
     var nameText = string.IsNullOrWhiteSpace(name) ? "" : $" ({name})";
     context.Reply($"Added smoke scenario ID {newSmokeId} for bombsite {targetSite}{nameText}");
@@ -660,11 +664,11 @@ public sealed class CommandHandlers
     }
 
     _spawnViz.HideSpawns();
-    core.Scheduler.StopOnMapChange(core.Scheduler.DelayBySeconds(0.5f, () =>
+    core.Scheduler.DelayBySeconds(0.5f, () =>
     {
       if (_state.ShowingSpawnsForBombsite is null) return;
       _spawnViz.ShowSpawnsAndSmokes(_mapConfig.Spawns, _mapConfig.SmokeScenarios, _state.ShowingSpawnsForBombsite.Value);
-    }));
+    });
 
     context.Reply($"Removed smoke scenario with ID {smokeId}");
     context.Reply("Remember to use !savespawns to save your changes!");
@@ -1254,6 +1258,14 @@ public sealed class CommandHandlers
 
       _messages.Chat(caller, loc["command.loadcfg.loaded", mapName, _mapConfig.Spawns.Count].Colored());
     });
+  }
+
+  private void PerfDebug(ICommandContext context)
+  {
+    var enabled = _perf.Toggle();
+    context.Reply(enabled
+      ? $"[Retakes Perf] Performance debugger ENABLED -> {_perf.LogFilePath}"
+      : $"[Retakes Perf] Performance debugger DISABLED. Log saved at {_perf.LogFilePath}");
   }
 
   private void DebugQueues(ICommandContext context)

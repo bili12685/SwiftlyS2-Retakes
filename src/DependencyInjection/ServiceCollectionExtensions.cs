@@ -51,6 +51,7 @@ public static class ServiceCollectionExtensions
     services.AddSingleton<ISoloBotService, SoloBotService>();
     services.AddSingleton<IAfkManagerService, AfkManagerService>();
     services.AddSingleton<IGameMessageSuppressionService, GameMessageSuppressionService>();
+    services.AddSingleton<IPerformanceMonitorService, PerformanceMonitorService>();
 
     // Register menu services
     services.AddSingleton<WeaponCatalogHelper>();

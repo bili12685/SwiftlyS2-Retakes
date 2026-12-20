@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.Convars;
@@ -57,8 +58,9 @@ public sealed class AllocationService : IAllocationService
   private readonly IConVar<bool> _stripRemove;
   private readonly IRetakesStateService _state;
   private readonly IDamageReportService _damageReport;
+  private readonly IPerformanceMonitorService _perf;
 
-  public AllocationService(ISwiftlyCore core, ILogger logger, Random random, IPlayerPreferencesService prefs, IRetakesConfigService config, IRetakesStateService state, IDamageReportService damageReport)
+  public AllocationService(ISwiftlyCore core, ILogger logger, Random random, IPlayerPreferencesService prefs, IRetakesConfigService config, IRetakesStateService state, IDamageReportService damageReport, IPerformanceMonitorService perf)
   {
     _core = core;
     _logger = logger;
@@ -67,6 +69,7 @@ public sealed class AllocationService : IAllocationService
     _config = config;
     _state = state;
     _damageReport = damageReport;
+    _perf = perf;
 
     _enabled = core.ConVar.CreateOrFind("retakes_allocation_enabled", "Enable weapon allocation", true);
     _roundType = core.ConVar.CreateOrFind("retakes_round_type", "Round type: random|pistol|half|full|sequence", "random");
@@ -298,6 +301,9 @@ public sealed class AllocationService : IAllocationService
     IReadOnlyList<string> ctPistols,
     IReadOnlyList<string> tPistols)
   {
+    var perfOn = _perf.IsEnabled;
+    var t0 = perfOn ? Stopwatch.GetTimestamp() : 0L;
+
     var pawn = player.Pawn;
     if (pawn is null || !pawn.IsValid) return;
 
@@ -310,11 +316,14 @@ public sealed class AllocationService : IAllocationService
     var allowedPistols = isCt ? ctPistols : tPistols;
     var isHuman = PlayerUtil.IsHuman(player);
 
+    var tStrip0 = perfOn ? Stopwatch.GetTimestamp() : 0L;
     if (_stripWeapons.Value && !_stripWeaponsDisabled)
     {
       TryStripWeapons(pawn);
     }
+    var stripMs = perfOn ? (Stopwatch.GetTimestamp() - tStrip0) * 1000.0 / Stopwatch.Frequency : 0.0;
 
+    var tGiveStart = perfOn ? Stopwatch.GetTimestamp() : 0L;
     if (roundType == RoundType.Pistol && !_config.Config.Allocation.PistolHelmet)
     {
       itemServices.GiveItem("item_kevlar");
@@ -341,6 +350,7 @@ public sealed class AllocationService : IAllocationService
     }
 
     // Read HalfBuy/FullBuy weapon pack once per human player instead of once for primary and again for secondary.
+    var tPrefs0 = perfOn ? Stopwatch.GetTimestamp() : 0L;
     (string? Primary, string? Secondary)? buyPack = null;
     if (isHuman && (roundType == RoundType.HalfBuy || roundType == RoundType.FullBuy))
     {
@@ -370,6 +380,8 @@ public sealed class AllocationService : IAllocationService
     {
       primary = allowedPrimary.Count == 0 ? null : allowedPrimary[_random.Next(allowedPrimary.Count)];
     }
+    var prefsMs = perfOn ? (Stopwatch.GetTimestamp() - tPrefs0) * 1000.0 / Stopwatch.Frequency : 0.0;
+
     if (primary is not null)
     {
       itemServices.GiveItem(primary);
@@ -396,6 +408,14 @@ public sealed class AllocationService : IAllocationService
     foreach (var nade in SelectGrenades(team, roundType, player.SteamID, grenadeAllocType, grenadeAssignments, ctFixedGrenades, tFixedGrenades))
     {
       itemServices.GiveItem(nade);
+    }
+
+    if (perfOn)
+    {
+      var now = Stopwatch.GetTimestamp();
+      var totalMs = (now - t0) * 1000.0 / Stopwatch.Frequency;
+      var giveMs = Math.Max(0.0, (now - tGiveStart) * 1000.0 / Stopwatch.Frequency - prefsMs);
+      _perf.RecordLoadout(player.Slot, totalMs, stripMs, prefsMs, giveMs);
     }
   }
 

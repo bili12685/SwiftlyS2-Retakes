@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.Convars;
@@ -16,6 +17,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
   private readonly ISwiftlyCore _core;
   private readonly ILogger _logger;
   private readonly IMapConfigService _mapConfig;
+  private readonly IPerformanceMonitorService _perf;
   private readonly IConVar<string> _smokeFallbackParticle;
 
   private static bool TryEmitSmokeGrenade(Vector pos, QAngle angle, Vector velocity, Team team, CBasePlayerPawn? owner,
@@ -34,11 +36,12 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
     }
   }
 
-  public SmokeScenarioService(ISwiftlyCore core, ILogger logger, IMapConfigService mapConfig)
+  public SmokeScenarioService(ISwiftlyCore core, ILogger logger, IMapConfigService mapConfig, IPerformanceMonitorService perf)
   {
     _core = core;
     _logger = logger;
     _mapConfig = mapConfig;
+    _perf = perf;
 
     _smokeFallbackParticle = core.ConVar.CreateOrFind(
       "retakes_smoke_fallback_particle",
@@ -61,7 +64,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
       return null;
     }
 
-    _core.Scheduler.StopOnMapChange(_core.Scheduler.DelayBySeconds(0.1f, () =>
+    _core.Scheduler.DelayBySeconds(0.1f, () =>
     {
       try
       {
@@ -77,7 +80,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
       {
         _logger.LogPluginError(ex, "Retakes: Failed to spawn smoke scenario by ID {Id} at {Position}", scenario.Id, scenario.Vector);
       }
-    }));
+    });
 
     return scenario;
   }
@@ -98,7 +101,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
 
     var chosen = scenarios[Random.Shared.Next(0, scenarios.Count)];
 
-    _core.Scheduler.StopOnMapChange(_core.Scheduler.DelayBySeconds(0.5f, () =>
+    _core.Scheduler.DelayBySeconds(0.5f, () =>
     {
       try
       {
@@ -116,7 +119,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
       {
         _logger.LogPluginError(ex, "Retakes: Failed to spawn smoke scenario ID {Id} at {Position}", chosen.Id, chosen.Vector);
       }
-    }));
+    });
 
     return chosen;
   }
@@ -125,6 +128,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
   {
     try
     {
+      var st0 = _perf.IsEnabled ? Stopwatch.GetTimestamp() : 0L;
       var detonationPos = scenario.Position;
 
       IPlayer? thrower = null;
@@ -192,7 +196,7 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
       var fallbackParticle = (_smokeFallbackParticle.Value ?? string.Empty).Trim();
       if (!string.IsNullOrEmpty(fallbackParticle) || LoggingToggle.DebugEnabled)
       {
-        _core.Scheduler.StopOnMapChange(_core.Scheduler.DelayBySeconds(2.0f, () =>
+        _core.Scheduler.DelayBySeconds(2.0f, () =>
         {
           if (!smokeProjectile.IsValid) return;
 
@@ -222,7 +226,15 @@ public sealed class SmokeScenarioService : ISmokeScenarioService
               scenario.Vector,
               fallbackParticle);
           }
-        }));
+        });
+      }
+
+      if (st0 != 0L)
+      {
+        _perf.MarkPhase(
+          "SmokeScenario.SpawnSmoke",
+          (Stopwatch.GetTimestamp() - st0) * 1000.0 / Stopwatch.Frequency,
+          $"id={scenario.Id}, site={scenario.Bombsite}, path={(didEmit ? "emit" : "create")}");
       }
 
       _logger.LogPluginDebug("Retakes: Smoke grenade spawned at {Position} (forced detonation)", scenario.Vector);

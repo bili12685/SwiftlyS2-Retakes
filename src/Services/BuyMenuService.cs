@@ -229,7 +229,6 @@ public sealed class BuyMenuService : IBuyMenuService
     _roundEnforcementCts?.Cancel();
     _roundEnforcementCts?.Dispose();
     _roundEnforcementCts = _core.Scheduler.DelayBySeconds(1.0f, ApplyEnforcement);
-    _core.Scheduler.StopOnMapChange(_roundEnforcementCts);
   }
 
   public void OnRoundTypeSelected()
@@ -494,7 +493,7 @@ public sealed class BuyMenuService : IBuyMenuService
       {
         var pos = playerPos.Value;
         var purchaseSlot = GetWeaponSlot(normalizedName);
-        _core.Scheduler.StopOnMapChange(_core.Scheduler.DelayBySeconds(0.1f, () => RemoveDroppedWeaponsNearPlayer(player, pos, purchaseSlot)));
+        _core.Scheduler.DelayBySeconds(0.1f, () => RemoveDroppedWeaponsNearPlayer(player, pos, purchaseSlot));
       }
 
       // Save purchased weapon to preferences for next round of same type
@@ -506,7 +505,7 @@ public sealed class BuyMenuService : IBuyMenuService
     var slot = GetWeaponSlot(normalizedName);
     var roundType = _allocation.CurrentRoundType ?? RoundType.FullBuy;
 
-    _core.Scheduler.StopOnMapChange(_core.Scheduler.DelayBySeconds(0.1f, () =>
+    _core.Scheduler.DelayBySeconds(0.1f, () =>
     {
       if (player is null || !player.IsValid) return;
 
@@ -536,7 +535,7 @@ public sealed class BuyMenuService : IBuyMenuService
         _ => "round.type.full_buy"
       };
       _messages.Chat(player, loc["buy.restricted", GetWeaponDisplayName(normalizedName), loc[roundTypeKey]]);
-    }));
+    });
 
     return HookResult.Handled;
   }

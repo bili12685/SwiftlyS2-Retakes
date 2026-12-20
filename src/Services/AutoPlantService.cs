@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.Convars;
@@ -18,17 +19,19 @@ public sealed class AutoPlantService : IAutoPlantService
   private readonly ILogger _logger;
   private readonly IMapConfigService _mapConfig;
   private readonly Random _random;
+  private readonly IPerformanceMonitorService _perf;
 
   private readonly IConVar<bool> _autoPlant;
   private readonly IConVar<bool> _autoPlantStripC4;
   private readonly IConVar<bool> _enforceNoC4;
 
-  public AutoPlantService(ISwiftlyCore core, ILogger logger, IMapConfigService mapConfig, Random random)
+  public AutoPlantService(ISwiftlyCore core, ILogger logger, IMapConfigService mapConfig, Random random, IPerformanceMonitorService perf)
   {
     _core = core;
     _logger = logger;
     _mapConfig = mapConfig;
     _random = random;
+    _perf = perf;
 
     _autoPlant = core.ConVar.CreateOrFind("retakes_auto_plant", "Auto plant bomb at freeze end", true);
     _autoPlantStripC4 = core.ConVar.CreateOrFind("retakes_auto_plant_strip_c4", "Auto-plant: remove C4 from planter after planting", false);
@@ -91,7 +94,7 @@ public sealed class AutoPlantService : IAutoPlantService
           {
             if (attempt < maxAttempts)
             {
-              _core.Scheduler.StopOnMapChange(_core.Scheduler.DelayBySeconds(0.1f, () => Attempt(attempt + 1)));
+              _core.Scheduler.DelayBySeconds(0.1f, () => Attempt(attempt + 1));
               return;
             }
 
@@ -171,6 +174,8 @@ public sealed class AutoPlantService : IAutoPlantService
         {
           try
           {
+            var pt0 = _perf.IsEnabled ? Stopwatch.GetTimestamp() : 0L;
+
             // Re-check: round may have ended / restarted during the scheduler delay,
             // and another planted_c4 may have appeared in the meantime.
             var rulesGuard = _core.EntitySystem.GetGameRules();
@@ -240,6 +245,11 @@ public sealed class AutoPlantService : IAutoPlantService
               _logger.LogPluginInformation("Retakes: auto-planted bomb without a planter (no alive players)");
             }
 
+            if (pt0 != 0L)
+            {
+              _perf.MarkPhase("AutoPlant.SpawnC4", (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency, $"site={bombsiteSnapshot}, attempt={attempt}");
+            }
+
             _logger.LogPluginDebug(
               "Retakes: auto-planted bomb. Bombsite={Bombsite} Slot={Slot} AssignedPlanter={Assigned}",
               bombsiteSnapshot,
@@ -263,7 +273,7 @@ public sealed class AutoPlantService : IAutoPlantService
       }
     }
 
-    _core.Scheduler.StopOnMapChange(_core.Scheduler.DelayBySeconds(0.1f, () => Attempt(0)));
+    _core.Scheduler.DelayBySeconds(0.1f, () => Attempt(0));
   }
 
   private void RemoveAllC4Weapons()

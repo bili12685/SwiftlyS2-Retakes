@@ -50,7 +50,6 @@ public sealed class SpawnVisualizationService : ISpawnVisualizationService
         OrientationUpdateIntervalSeconds,
         OrientationUpdateIntervalSeconds,
         UpdateLabelOrientations);
-      _core.Scheduler.StopOnMapChange(_orientationTimerCts);
     }
   }
 

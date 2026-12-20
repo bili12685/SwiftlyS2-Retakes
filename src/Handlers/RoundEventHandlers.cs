@@ -7,6 +7,7 @@ using SwiftlyS2_Retakes.Interfaces;
 using SwiftlyS2_Retakes.Models;
 using SwiftlyS2_Retakes.Utils;
 using System;
+using System.Diagnostics;
 using System.Linq;
 using SwiftlyS2.Shared.GameEvents;
 
@@ -31,6 +32,7 @@ public sealed class RoundEventHandlers
   private readonly IQueueService _queue;
   private readonly IBuyMenuService _buyMenu;
   private readonly ISmokeScenarioService _smokeScenario;
+  private readonly IPerformanceMonitorService _perf;
 
   private Bombsite? _currentBombsite;
 
@@ -69,7 +71,8 @@ public sealed class RoundEventHandlers
     Random random,
     IQueueService queue,
     IBuyMenuService buyMenu,
-    ISmokeScenarioService smokeScenario)
+    ISmokeScenarioService smokeScenario,
+    IPerformanceMonitorService perf)
   {
     _pawnLifecycle = pawnLifecycle;
     _spawnManager = spawnManager;
@@ -87,6 +90,7 @@ public sealed class RoundEventHandlers
     _queue = queue;
     _buyMenu = buyMenu;
     _smokeScenario = smokeScenario;
+    _perf = perf;
   }
 
   public void Register(ISwiftlyCore core)
@@ -147,10 +151,10 @@ public sealed class RoundEventHandlers
     if (core is null) return HookResult.Continue;
 
     // Warmup-end can fire before CCSGameRules.WarmupPeriod flips, so delay slightly.
-    core.Scheduler.StopOnMapChange(core.Scheduler.DelayBySeconds(1.0f, () =>
+    core.Scheduler.DelayBySeconds(1.0f, () =>
     {
       _config.ApplyToConvars(restartGame: false);
-    }));
+    });
 
     return HookResult.Continue;
   }
@@ -191,16 +195,27 @@ public sealed class RoundEventHandlers
 
   private HookResult OnRoundPrestart(EventRoundPrestart @event)
   {
+    var perfOn = _perf.IsEnabled;
+    var t0 = perfOn ? Stopwatch.GetTimestamp() : 0L;
+
     _autoPlant.EnforceNoC4();
     
     // Update queue - move players from queue to active
+    var tQueue0 = perfOn ? Stopwatch.GetTimestamp() : 0L;
     if (_config.Config.Queue.Enabled)
     {
       _queue.Update();
     }
+    var queueMs = perfOn ? (Stopwatch.GetTimestamp() - tQueue0) * 1000.0 / Stopwatch.Frequency : 0.0;
     
+    var tScramble0 = perfOn ? Stopwatch.GetTimestamp() : 0L;
     TryScrambleTeams();
+    var scrambleMs = perfOn ? (Stopwatch.GetTimestamp() - tScramble0) * 1000.0 / Stopwatch.Frequency : 0.0;
+
+    var tBalance0 = perfOn ? Stopwatch.GetTimestamp() : 0L;
     TryBalanceTeams();
+    var balanceMs = perfOn ? (Stopwatch.GetTimestamp() - tBalance0) * 1000.0 / Stopwatch.Frequency : 0.0;
+
     _soloBot.UpdateSoloBot();
     _pawnLifecycle.OnRoundPrestart();
 
@@ -230,6 +245,7 @@ public sealed class RoundEventHandlers
 
     // Select bombsite and prepare per-slot spawn assignments BEFORE the engine
     // respawns players. Spawns are then applied from the player-spawn post hook.
+    var tSpawns0 = perfOn ? Stopwatch.GetTimestamp() : 0L;
     if (!isWarmup)
     {
       var bombsite = _state.ForcedBombsite ?? (_random.Next(0, 2) == 0 ? Bombsite.A : Bombsite.B);
@@ -239,6 +255,14 @@ public sealed class RoundEventHandlers
     else
     {
       _currentBombsite = null;
+    }
+
+    if (perfOn)
+    {
+      var now = Stopwatch.GetTimestamp();
+      var spawnsMs = (now - tSpawns0) * 1000.0 / Stopwatch.Frequency;
+      var totalMs = (now - t0) * 1000.0 / Stopwatch.Frequency;
+      _perf.MarkRoundPrestart(totalMs, queueMs, scrambleMs, balanceMs, spawnsMs);
     }
 
     return HookResult.Continue;
@@ -515,6 +539,9 @@ public sealed class RoundEventHandlers
 
   private HookResult OnRoundStart(EventRoundStart @event)
   {
+    var perfOn = _perf.IsEnabled;
+    var t0 = perfOn ? Stopwatch.GetTimestamp() : 0L;
+
     _autoPlant.EnforceNoC4();
     _clutch.OnRoundStart();
     var isWarmup = false;
@@ -541,11 +568,16 @@ public sealed class RoundEventHandlers
       if (core is not null)
       {
         var breaker = _breaker;
-        core.Scheduler.StopOnMapChange(core.Scheduler.DelayBySeconds(0.2f, () =>
+        core.Scheduler.DelayBySeconds(0.2f, () =>
         {
           if (!_state.RoundLive) return;
+          var bt0 = _perf.IsEnabled ? Stopwatch.GetTimestamp() : 0L;
           breaker.HandleRoundStart();
-        }));
+          if (bt0 != 0L)
+          {
+            _perf.MarkPhase("Breaker.HandleRoundStart", (Stopwatch.GetTimestamp() - bt0) * 1000.0 / Stopwatch.Frequency);
+          }
+        });
       }
       else
       {
@@ -638,11 +670,20 @@ public sealed class RoundEventHandlers
       AnnounceSmokeScenario(bombsite, shouldSpawnSmokes, chosenScenario);
     }
 
+    if (perfOn)
+    {
+      var totalMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+      _perf.MarkRoundStart(totalMs, bombsite.ToString(), roundType.ToString());
+    }
+
     return HookResult.Continue;
   }
 
   private HookResult OnRoundFreezeEnd(EventRoundFreezeEnd @event)
   {
+    var perfOn = _perf.IsEnabled;
+    var t0 = perfOn ? Stopwatch.GetTimestamp() : 0L;
+
     _spawnManager.CloseSpawnMenus();
     _announcement.ClearAnnouncement();
 
@@ -657,11 +698,19 @@ public sealed class RoundEventHandlers
         _autoPlant.TryAutoPlant(_currentBombsite.Value);
       }
     }
+
+    if (perfOn)
+    {
+      var totalMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+      _perf.MarkRoundFreezeEnd(totalMs);
+    }
+
     return HookResult.Continue;
   }
 
   private HookResult OnRoundEnd(EventRoundEnd @event)
   {
+    _perf.MarkRoundEnd();
     var winner = (Team)@event.Winner;
     if (winner == Team.T || winner == Team.CT)
     {
