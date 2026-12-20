@@ -762,5 +762,6 @@ dotnet build
 
 This repository is a fork of [a2Labs-cc/SwiftlyS2-Retakes](https://github.com/a2Labs-cc/SwiftlyS2-Retakes).
 
+- **Underlying framework ([SwiftlyS2](https://github.com/swiftly-solution/swiftlys2))**: Remains the copyright of its respective authors and contributors, licensed under the **GNU General Public License v3.0 (GPL-3.0)** (with a special exception permitting derivative plugins under the MIT License).
 - **Upstream code**: Remains the copyright of its original author(s) (`a2Labs-cc` / `aga`) and continues to be governed by the upstream repository's terms (all rights reserved unless otherwise specified upstream).
 - **Modifications and original additions by `bili12685`**: All new files, features, and original modifications introduced in this fork are licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** — see [LICENSE.MITNC](./LICENSE.MITNC).
