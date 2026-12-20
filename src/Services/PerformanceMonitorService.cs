@@ -1,3 +1,6 @@
+// Copyright (c) 2026 bili12685
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+
 using System.Diagnostics;
 using System.Text;
 using System.Threading.Channels;

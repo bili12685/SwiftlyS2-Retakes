@@ -1,3 +1,6 @@
+// Copyright (c) 2026 bili12685
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+
 namespace SwiftlyS2_Retakes.Interfaces;
 
 /// <summary>

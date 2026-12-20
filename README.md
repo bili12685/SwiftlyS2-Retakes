@@ -755,3 +755,12 @@ dotnet build
 - All spawns based on [B3none/cs2-retakes](https://github.com/B3none/cs2-retakes)
 - Inspired by [itsAudioo/CS2BombsiteAnnouncer](https://github.com/itsAudioo/CS2BombsiteAnnouncer)
 - Inspired by [yonilerner/cs2-retakes-allocator](https://github.com/yonilerner/cs2-retakes-allocator)
+
+---
+
+## License
+
+This repository is a fork of [a2Labs-cc/SwiftlyS2-Retakes](https://github.com/a2Labs-cc/SwiftlyS2-Retakes).
+
+- **Upstream code**: Remains the copyright of its original author(s) (`a2Labs-cc` / `aga`) and continues to be governed by the upstream repository's terms (all rights reserved unless otherwise specified upstream).
+- **Modifications and original additions by `bili12685`**: All new files, features, and original modifications introduced in this fork are licensed under the **MIT + NO CLAUDE License (MITNC-1.0)** — see [LICENSE.MITNC](./LICENSE.MITNC).
