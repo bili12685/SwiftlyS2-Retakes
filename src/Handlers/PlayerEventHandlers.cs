@@ -149,9 +149,16 @@ public sealed class PlayerEventHandlers
         return HookResult.Continue;
       }
 
-      if (_queue.ActiveCount >= _config.Config.Queue.MaxPlayers)
+      if (_queue.IsQueued(player.SteamID))
       {
-        // Queue is full — send to queue, block the join
+        // Already waiting in queue for next round — block repeat jointeam spam cleanly
+        // so the player doesn't flicker T/CT -> Spectator every click.
+        return HookResult.Stop;
+      }
+
+      if (_state.RoundLive || _queue.ActiveCount >= _config.Config.Queue.MaxPlayers)
+      {
+        // Mid-round join or server full — enqueue immediately and block the native team join.
         _queue.OnPlayerJoinedTeam(player, currentTeam, Team.CT);
         return HookResult.Stop;
       }
